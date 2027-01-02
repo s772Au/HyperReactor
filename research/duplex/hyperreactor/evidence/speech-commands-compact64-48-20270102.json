@@ -1,0 +1,4212 @@
+{
+  "schema": "hyperreactor.speech-commands.compact64-48-evidence/1",
+  "generated_utc": "2027-01-02",
+  "captured_at_us": 1798902771646733,
+  "valid_until_us": 1801494771646733,
+  "dataset": "Google Speech Commands v0.02 speaker-disjoint ten-label split derived from the public validation shard, identical to compact96",
+  "model_variants": [
+    "compact64 (hidden 64)",
+    "compact48 (hidden 48)"
+  ],
+  "status": "advisory-candidate",
+  "classification": "compact_footprint_advisory_candidate (compact64 and compact48; hardware-matched latency criterion passed)",
+  "status_note": "Speech Commands compact64/48 footprint wave: same speaker-disjoint 10-label derived data (3089 train/614 validation, hashes 9393ac11.../cf05afd5..., combined fe3315a7..., speaker overlap 0) and same frozen Whisper-small encoder/head recipe as compact96. Training ran on dragonrange fallback (RTX4060 Laptop 8GB) during a GPUHub SSH outage: compact64 reaches 2-seed mean accuracy/macro-F1 .9763844/.9764846 at 208,713 B with dragonrange per-head p95 mean .19085 ms; compact48 reaches .9755700/.9758659 at 158,857 B with dragonrange p95 .19075 ms. Both exceed compact96 accuracy/macro-F1 (.969055/.969777) and are smaller than its 308,361 B (32.3%/48.5% reduction), so the accuracy/macro-F1/bytes conditions pass. Dragonrange p95 exceeds the compact96 published GPUHub reference .1381125 ms *1.05 = .145018 ms, so the training wave classified the cross-hardware measurement as diagnostic. A predeclared hardware-matched latency remeasurement on restored GPUHub a/b (RTX4090D, same-run compact96 primary baseline, post-training train mode, five interleaved rounds) measured compact96 mean p95 .0953846 ms (threshold .10015383 ms), compact64 .09043275 ms (ratio .9481, per-node .9428/.9533; also .6548x published compact96), and compact48 .0798112 ms (ratio .8367, per-node .8265/.8468; .5779x published). Both variants pass the hardware-matched <=1.05x latency criterion; combined with training-wave accuracy/macro-F1/bytes conditions, final classification for both compact64 and compact48 is compact_footprint_advisory_candidate and manifest status advisory-candidate. The four checkpoints are 208,713 B (compact64) and 158,857 B (compact48); manifest 244->248, total 131,730,276->132,465,416 B. Head-only latency is post-training Dropout-active primary mode, excludes encoder/streaming/end-to-end; source Speech Commands labels remain separate from HyperReactor policy labels; dragonrange cross-hardware p95 failure and hardware state are retained as limitations; advisory/effect-free only.",
+  "effect_free": true,
+  "advisory_only": true,
+  "execution_authorized": false,
+  "effect_invoked": false,
+  "training_performed": true,
+  "new_checkpoints_created": true,
+  "training_wave_aggregate": {
+    "schema": "hyperreactor.speech-commands.compact64-48-wave.aggregate/1",
+    "dataset": "Google Speech Commands v0.02 speaker-disjoint ten-label split derived from the public validation shard, identical to compact96",
+    "model_variant": "Whisper-small frozen encoder plus compact64/compact48 MLP heads",
+    "seeds": {
+      "seed345": {
+        "seed": 345,
+        "resource": "dragonrange",
+        "queue_task_id": "dragonrange-specialist-deploy-smoke-20270101"
+      },
+      "seed346": {
+        "seed": 346,
+        "resource": "dragonrange",
+        "queue_task_id": "dragonrange-base-models-smoke-retry1-20270101"
+      }
+    },
+    "seeds_note": "New seeds 345/346; verified unused by prior Speech Commands waves (seeds 53-64, 81/82, 181/182). Both seeds ran sequentially on dragonrange after GPUHub a/b SSH became unreachable during preflight, under explicit lead redirection.",
+    "execution_route": {
+      "primary_resource": "gpuhub-a/gpuhub-b",
+      "fallback_resource": "dragonrange",
+      "reason": "GPUHub a/b SSH connections returned no protocol banner and provider_probe reported state=unknown from 2026-01-02 21:54 local onward; lead directed fallback to the queue-ready dragonrange host.",
+      "execution_mode": "sequential on one GPU, seed345 then seed346, one lease at a time"
+    },
+    "training_config": {
+      "labels": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "label_names": [
+        "yes",
+        "no",
+        "up",
+        "down",
+        "left",
+        "right",
+        "on",
+        "off",
+        "stop",
+        "go"
+      ],
+      "max_per_class": 500,
+      "epochs": 25,
+      "batch": 8,
+      "batch_note": "feature-extraction batch reduced from compact96 batch 16 to 8 for the 7 GiB VRAM dragonrange GPU; the 25-epoch training minibatch split remains 64 and all other hyperparameters/data/eval/latency protocol are identical",
+      "optimizer": "AdamW lr=0.002 weight_decay=0.02",
+      "loss": "cross_entropy label_smoothing=0.01, minibatch split 64 over permuted train features",
+      "head": "LayerNorm(768) -> Linear(768, hidden) -> GELU -> Dropout(0.10) -> Linear(hidden, 10)",
+      "hidden_units": {
+        "compact64": 64,
+        "compact48": 48
+      },
+      "frozen_encoder": "Whisper-small encoder mean-pooled over last_hidden_state; frozen; one shared in-memory feature extraction pass per seed run for both variants",
+      "seed_reset_per_variant": true,
+      "train_feature_hash_note": "frozen_feature_train_sha256 differs across seeds because sample_train shuffles all retained training rows with the run seed (max_per_class=500 is non-binding and all 3,089 rows are retained); within each seed compact64 and compact48 share identical feature tensors (same train and validation hashes), and the validation feature hash is identical across both seeds and all variants.",
+      "preprocessing_and_extraction": "identical to speech_commands_compact96_head.py (mono PCM16 16 kHz WAV, WhisperFeatureExtractor, frozen WhisperModel encoder, mean pooling)",
+      "omp_mkl_threads": 4,
+      "train_seconds_definition": "per variant: head construction, 25 epochs training, evaluation, and head-only latency measurement after shared feature extraction; shared_feature_pipeline_seconds covers data read/selection, encoder load, and feature extraction once per run"
+    },
+    "data_provenance": {
+      "public_source_shard": "validation-00000-of-00001.parquet",
+      "source_url": "https://huggingface.co/datasets/google/speech_commands",
+      "license": "CC-BY-4.0",
+      "source_shard_sha256": "06683ef0761319a415ee516939c64b9b7a20be0b6bb17ce8d2b6e36abe373a46",
+      "split_rule": "filter labels 0..9 with speaker_id; train iff int(sha256(str(speaker_id))[:8],16) % 5 != 0; zstd parquet",
+      "derived_train_rows": 3089,
+      "derived_validation_rows": 614,
+      "derived_train_sha256": "9393ac11a3b04b0405b3271d0403568ce92e7dd0ee4d4459b8046b95261f86bf",
+      "derived_validation_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+      "derived_data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8",
+      "speaker_overlap_count": 0,
+      "identical_to_compact96_data_hashes": true,
+      "note": "compact96 used this same derived speaker-disjoint split; max_per_class=500 is non-binding because all 3,089 selected training rows are retained for every seed. The public train shard is not used by this split. For bitwise-identical baseline data this wave uploads the exact compact96-derived train/validation parquet files (hashes 9393ac.../cf05af...). A dragonrange re-derivation from the public validation shard with pyarrow 25.0.1 produced identical row counts (3,089/614), identical per-label counts, and speaker overlap 0, but different parquet bytes due to writer metadata/version; the exact baseline parquet files were therefore used for training. Raw parquets and model weights were uploaded only temporarily and are not included in artifacts."
+    },
+    "compute_resource": {
+      "resource_id": "dragonrange",
+      "queue_capacity": {
+        "cpu_threads": 32,
+        "gpu_count": 1,
+        "gpu_vram_gib": 7,
+        "ram_gib": 15,
+        "subscription_concurrency": 0
+      },
+      "queue_resource_state": "ready",
+      "device_environment": {
+        "cuda_available": true,
+        "cuda_version": "12.6",
+        "disk_free_gib": 37.31,
+        "gpu_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "gpu_vram_gib": 8.0,
+        "pyarrow": "25.0.1",
+        "python": "3.14.4",
+        "torch": "2.14.0.dev20260613+cu126",
+        "transformers": "5.12.1"
+      }
+    },
+    "runtime_provenance": {
+      "head_script_sha256": "0257e860ed664ad46ddc91584cec2f1fb4c5147c330ca1875841f9e3b2f5aebc",
+      "runner_sha256": "39061ebcfbb4ed379b9acbb02ce8c4dd2ec617d82730d017f0b4b5e5c0e39bb8",
+      "baseline_compact96_source": "artifacts/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.json (means recomputed from per-run results/checkpoints)",
+      "trigger_replay": {
+        "execution_authorized": false,
+        "effect_invoked": false,
+        "cases": [
+          "suggestion",
+          "defer",
+          "stale_abstain",
+          "expired_abstain",
+          "revoked_abstain",
+          "cancelled_abstain",
+          "low_confidence_abstain"
+        ]
+      }
+    },
+    "compact96_baseline": {
+      "source": "recomputed from compact96 per-run artifacts",
+      "runs": [
+        {
+          "resource": "gpuhub-a",
+          "accuracy": 0.9609120521172638,
+          "macro_f1": 0.9622068971435656,
+          "p95_ms_head_only_after_frozen_encoder": 0.160412,
+          "checkpoint_bytes": 308361,
+          "checkpoint_sha256": "e1f2767de671233ca155adddbbe93bfcb4901a3d3c7bce69453c9c3858bebc8f",
+          "rows_train_used": 3089,
+          "rows_validation_used": 614,
+          "data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8"
+        },
+        {
+          "resource": "gpuhub-b",
+          "accuracy": 0.9771986970684039,
+          "macro_f1": 0.977346831334074,
+          "p95_ms_head_only_after_frozen_encoder": 0.115813,
+          "checkpoint_bytes": 308361,
+          "checkpoint_sha256": "6d7173c23e1ad4d2df4a7082ecbb6df68e08dec42cf47b5ffeaf0cc4b23f5908",
+          "rows_train_used": 3089,
+          "rows_validation_used": 614,
+          "data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8"
+        }
+      ],
+      "mean": {
+        "accuracy": 0.9690553745928339,
+        "macro_f1": 0.9697768642388198,
+        "p95_ms_head_only_after_frozen_encoder": 0.1381125,
+        "checkpoint_bytes": 308361.0
+      }
+    },
+    "compact256_baseline_reference": {
+      "accuracy": 0.974756,
+      "macro_f1": 0.975024,
+      "p95_ms_head_only_after_frozen_encoder": 0.154144,
+      "checkpoint_bytes": 806921
+    },
+    "predeclared_decision_rule": {
+      "scope": "per variant independently; mean over two seeds; descriptive advisory only, not a production default",
+      "compact96_declared_reference": {
+        "accuracy": 0.9690553746,
+        "macro_f1": 0.9697768642,
+        "p95_ms_head_only_after_frozen_encoder": 0.1381125,
+        "checkpoint_bytes": 308361
+      },
+      "rule": "status is compact_footprint_advisory_candidate iff mean accuracy >= compact96 mean accuracy - 0.005 AND mean macro-F1 >= compact96 mean macro-F1 - 0.005 AND mean head-only p95 <= compact96 mean head-only p95 * 1.05 AND checkpoint_bytes < 308361; otherwise diagnostic",
+      "thresholds": {
+        "mean_accuracy_min": 0.9640553746,
+        "mean_macro_f1_min": 0.9647768642,
+        "mean_head_p95_ms_max": 0.145018125,
+        "checkpoint_bytes_max_exclusive": 308361
+      }
+    },
+    "variants": {
+      "compact64": {
+        "hidden_units": 64,
+        "runs": [
+          {
+            "resource": "dragonrange",
+            "seed": 345,
+            "variant": "compact64",
+            "hidden_units": 64,
+            "accuracy": 0.9755700325732899,
+            "macro_f1": 0.9756626627007796,
+            "confusion": [
+              [
+                63,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                69,
+                0,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                58,
+                0,
+                0,
+                0,
+                1,
+                2,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                60,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                62,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                1,
+                57,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                55,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                4,
+                0,
+                0,
+                0,
+                0,
+                60,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                3,
+                0,
+                0,
+                0,
+                0,
+                0,
+                52,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                63
+              ]
+            ],
+            "p95_ms_head_only_after_frozen_encoder": 0.1467,
+            "checkpoint_bytes": 208713,
+            "checkpoint_sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad",
+            "checkpoint_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.pt",
+            "result_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.json",
+            "train_seconds": 2.4983269999502227,
+            "shared_feature_pipeline_seconds": 297.88671240000986,
+            "total_variant_pipeline_seconds": 300.3850393999601,
+            "rows_train_source": 3089,
+            "rows_train_used": 3089,
+            "rows_validation_used": 614,
+            "train_label_counts": {
+              "0": 334,
+              "1": 335,
+              "2": 289,
+              "3": 317,
+              "4": 290,
+              "5": 305,
+              "6": 307,
+              "7": 309,
+              "8": 295,
+              "9": 308
+            },
+            "validation_label_counts": {
+              "0": 63,
+              "1": 71,
+              "2": 61,
+              "3": 60,
+              "4": 62,
+              "5": 58,
+              "6": 56,
+              "7": 64,
+              "8": 55,
+              "9": 64
+            },
+            "max_per_class": 500,
+            "classes": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9
+            ],
+            "class_names": {
+              "0": "yes",
+              "1": "no",
+              "2": "up",
+              "3": "down",
+              "4": "left",
+              "5": "right",
+              "6": "on",
+              "7": "off",
+              "8": "stop",
+              "9": "go"
+            },
+            "speaker_overlap_count": 0,
+            "train_data_sha256": "9393ac11a3b04b0405b3271d0403568ce92e7dd0ee4d4459b8046b95261f86bf",
+            "validation_data_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+            "data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8",
+            "feature_dim": 768,
+            "feature_cache_shared": true,
+            "feature_extraction_passes": 1,
+            "frozen_feature_train_sha256": "7ea3664fc0043094fdff9624ac7a92146db3396617879f72bf35ff148212508e",
+            "frozen_feature_validation_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+            "head_parameter_count": 51402,
+            "epochs": 25,
+            "batch": 8,
+            "device": "cuda:0",
+            "warning": "real English short-word audio; original Speech Commands labels retained; no HyperReactor four-label mapping; advisory only",
+            "source_shard_train": "train.parquet",
+            "source_shard_validation": "validation.parquet"
+          },
+          {
+            "resource": "dragonrange",
+            "seed": 346,
+            "variant": "compact64",
+            "hidden_units": 64,
+            "accuracy": 0.9771986970684039,
+            "macro_f1": 0.9773066170663064,
+            "confusion": [
+              [
+                63,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                68,
+                0,
+                3,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                60,
+                0,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                60,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                61,
+                0,
+                0,
+                0,
+                1,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                58,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                54,
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                3,
+                0,
+                0,
+                0,
+                0,
+                61,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                3,
+                0,
+                0,
+                0,
+                0,
+                0,
+                52,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                63
+              ]
+            ],
+            "p95_ms_head_only_after_frozen_encoder": 0.235,
+            "checkpoint_bytes": 208713,
+            "checkpoint_sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75",
+            "checkpoint_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.pt",
+            "result_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.json",
+            "train_seconds": 2.1091461000032723,
+            "shared_feature_pipeline_seconds": 303.6637977999635,
+            "total_variant_pipeline_seconds": 305.7729438999668,
+            "rows_train_source": 3089,
+            "rows_train_used": 3089,
+            "rows_validation_used": 614,
+            "train_label_counts": {
+              "0": 334,
+              "1": 335,
+              "2": 289,
+              "3": 317,
+              "4": 290,
+              "5": 305,
+              "6": 307,
+              "7": 309,
+              "8": 295,
+              "9": 308
+            },
+            "validation_label_counts": {
+              "0": 63,
+              "1": 71,
+              "2": 61,
+              "3": 60,
+              "4": 62,
+              "5": 58,
+              "6": 56,
+              "7": 64,
+              "8": 55,
+              "9": 64
+            },
+            "max_per_class": 500,
+            "classes": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9
+            ],
+            "class_names": {
+              "0": "yes",
+              "1": "no",
+              "2": "up",
+              "3": "down",
+              "4": "left",
+              "5": "right",
+              "6": "on",
+              "7": "off",
+              "8": "stop",
+              "9": "go"
+            },
+            "speaker_overlap_count": 0,
+            "train_data_sha256": "9393ac11a3b04b0405b3271d0403568ce92e7dd0ee4d4459b8046b95261f86bf",
+            "validation_data_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+            "data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8",
+            "feature_dim": 768,
+            "feature_cache_shared": true,
+            "feature_extraction_passes": 1,
+            "frozen_feature_train_sha256": "bed434501ad33ab3987a047f480204e17d1f9c27762910ad05e745425f41ee01",
+            "frozen_feature_validation_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+            "head_parameter_count": 51402,
+            "epochs": 25,
+            "batch": 8,
+            "device": "cuda:0",
+            "warning": "real English short-word audio; original Speech Commands labels retained; no HyperReactor four-label mapping; advisory only",
+            "source_shard_train": "train.parquet",
+            "source_shard_validation": "validation.parquet"
+          }
+        ],
+        "mean": {
+          "accuracy": 0.9763843648208469,
+          "macro_f1": 0.976484639883543,
+          "p95_ms_head_only_after_frozen_encoder": 0.19085,
+          "checkpoint_bytes": 208713.0,
+          "checkpoint_sha256": [
+            "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad",
+            "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75"
+          ],
+          "train_seconds": 2.3037365499767475,
+          "shared_feature_pipeline_seconds": 300.7752550999867
+        },
+        "delta_vs_compact96": {
+          "accuracy": 0.007328990228013033,
+          "macro_f1": 0.006707775644723135,
+          "p95_ms_head_only_after_frozen_encoder": 0.05273749999999999,
+          "p95_ratio": 1.3818445108154584,
+          "checkpoint_bytes": -99648.0,
+          "checkpoint_bytes_reduction_fraction": 0.3231537062079835
+        },
+        "delta_vs_compact256_reference": {
+          "accuracy": 0.0016283648208469392,
+          "macro_f1": 0.0014606398835429468,
+          "p95_ms_head_only_after_frozen_encoder": 0.03670599999999999,
+          "p95_ratio": 1.238127984222545,
+          "checkpoint_bytes": -598208.0,
+          "checkpoint_bytes_reduction_fraction": 0.7413464267257885
+        },
+        "decision": {
+          "status": "diagnostic",
+          "checks": {
+            "mean_accuracy_ge_compact96_mean_minus_0.005": true,
+            "mean_macro_f1_ge_compact96_mean_minus_0.005": true,
+            "mean_head_p95_le_compact96_mean_times_1.05": false,
+            "all_checkpoint_bytes_lt_308361": true
+          }
+        }
+      },
+      "compact48": {
+        "hidden_units": 48,
+        "runs": [
+          {
+            "resource": "dragonrange",
+            "seed": 345,
+            "variant": "compact48",
+            "hidden_units": 48,
+            "accuracy": 0.9771986970684039,
+            "macro_f1": 0.9775111459792706,
+            "confusion": [
+              [
+                63,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                69,
+                0,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                60,
+                0,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                60,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                62,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                1,
+                0,
+                1,
+                56,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                56,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                4,
+                0,
+                0,
+                0,
+                0,
+                60,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                3,
+                0,
+                0,
+                0,
+                0,
+                0,
+                52,
+                0
+              ],
+              [
+                0,
+                1,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                62
+              ]
+            ],
+            "p95_ms_head_only_after_frozen_encoder": 0.2069,
+            "checkpoint_bytes": 158857,
+            "checkpoint_sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
+            "checkpoint_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.pt",
+            "result_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.json",
+            "train_seconds": 2.109738599974662,
+            "shared_feature_pipeline_seconds": 297.88671240000986,
+            "total_variant_pipeline_seconds": 299.9964509999845,
+            "rows_train_source": 3089,
+            "rows_train_used": 3089,
+            "rows_validation_used": 614,
+            "train_label_counts": {
+              "0": 334,
+              "1": 335,
+              "2": 289,
+              "3": 317,
+              "4": 290,
+              "5": 305,
+              "6": 307,
+              "7": 309,
+              "8": 295,
+              "9": 308
+            },
+            "validation_label_counts": {
+              "0": 63,
+              "1": 71,
+              "2": 61,
+              "3": 60,
+              "4": 62,
+              "5": 58,
+              "6": 56,
+              "7": 64,
+              "8": 55,
+              "9": 64
+            },
+            "max_per_class": 500,
+            "classes": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9
+            ],
+            "class_names": {
+              "0": "yes",
+              "1": "no",
+              "2": "up",
+              "3": "down",
+              "4": "left",
+              "5": "right",
+              "6": "on",
+              "7": "off",
+              "8": "stop",
+              "9": "go"
+            },
+            "speaker_overlap_count": 0,
+            "train_data_sha256": "9393ac11a3b04b0405b3271d0403568ce92e7dd0ee4d4459b8046b95261f86bf",
+            "validation_data_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+            "data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8",
+            "feature_dim": 768,
+            "feature_cache_shared": true,
+            "feature_extraction_passes": 1,
+            "frozen_feature_train_sha256": "7ea3664fc0043094fdff9624ac7a92146db3396617879f72bf35ff148212508e",
+            "frozen_feature_validation_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+            "head_parameter_count": 38938,
+            "epochs": 25,
+            "batch": 8,
+            "device": "cuda:0",
+            "warning": "real English short-word audio; original Speech Commands labels retained; no HyperReactor four-label mapping; advisory only",
+            "source_shard_train": "train.parquet",
+            "source_shard_validation": "validation.parquet"
+          },
+          {
+            "resource": "dragonrange",
+            "seed": 346,
+            "variant": "compact48",
+            "hidden_units": 48,
+            "accuracy": 0.9739413680781759,
+            "macro_f1": 0.9742207452421411,
+            "confusion": [
+              [
+                63,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                66,
+                1,
+                4,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                58,
+                0,
+                0,
+                0,
+                0,
+                3,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                59,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                62,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                58,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                54,
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                63,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                2,
+                0,
+                0,
+                0,
+                0,
+                1,
+                52,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                63
+              ]
+            ],
+            "p95_ms_head_only_after_frozen_encoder": 0.1746,
+            "checkpoint_bytes": 158857,
+            "checkpoint_sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a",
+            "checkpoint_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.pt",
+            "result_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.json",
+            "train_seconds": 1.8700811999151483,
+            "shared_feature_pipeline_seconds": 303.6637977999635,
+            "total_variant_pipeline_seconds": 305.53387899987865,
+            "rows_train_source": 3089,
+            "rows_train_used": 3089,
+            "rows_validation_used": 614,
+            "train_label_counts": {
+              "0": 334,
+              "1": 335,
+              "2": 289,
+              "3": 317,
+              "4": 290,
+              "5": 305,
+              "6": 307,
+              "7": 309,
+              "8": 295,
+              "9": 308
+            },
+            "validation_label_counts": {
+              "0": 63,
+              "1": 71,
+              "2": 61,
+              "3": 60,
+              "4": 62,
+              "5": 58,
+              "6": 56,
+              "7": 64,
+              "8": 55,
+              "9": 64
+            },
+            "max_per_class": 500,
+            "classes": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9
+            ],
+            "class_names": {
+              "0": "yes",
+              "1": "no",
+              "2": "up",
+              "3": "down",
+              "4": "left",
+              "5": "right",
+              "6": "on",
+              "7": "off",
+              "8": "stop",
+              "9": "go"
+            },
+            "speaker_overlap_count": 0,
+            "train_data_sha256": "9393ac11a3b04b0405b3271d0403568ce92e7dd0ee4d4459b8046b95261f86bf",
+            "validation_data_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+            "data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8",
+            "feature_dim": 768,
+            "feature_cache_shared": true,
+            "feature_extraction_passes": 1,
+            "frozen_feature_train_sha256": "bed434501ad33ab3987a047f480204e17d1f9c27762910ad05e745425f41ee01",
+            "frozen_feature_validation_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+            "head_parameter_count": 38938,
+            "epochs": 25,
+            "batch": 8,
+            "device": "cuda:0",
+            "warning": "real English short-word audio; original Speech Commands labels retained; no HyperReactor four-label mapping; advisory only",
+            "source_shard_train": "train.parquet",
+            "source_shard_validation": "validation.parquet"
+          }
+        ],
+        "mean": {
+          "accuracy": 0.9755700325732899,
+          "macro_f1": 0.9758659456107058,
+          "p95_ms_head_only_after_frozen_encoder": 0.19075,
+          "checkpoint_bytes": 158857.0,
+          "checkpoint_sha256": [
+            "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
+            "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a"
+          ],
+          "train_seconds": 1.9899098999449052,
+          "shared_feature_pipeline_seconds": 300.7752550999867
+        },
+        "delta_vs_compact96": {
+          "accuracy": 0.006514657980456029,
+          "macro_f1": 0.006089081371886018,
+          "p95_ms_head_only_after_frozen_encoder": 0.052637500000000004,
+          "p95_ratio": 1.381120463390352,
+          "checkpoint_bytes": -149504.0,
+          "checkpoint_bytes_reduction_fraction": 0.4848343337841037
+        },
+        "delta_vs_compact256_reference": {
+          "accuracy": 0.0008140325732899356,
+          "macro_f1": 0.0008419456107058298,
+          "p95_ms_head_only_after_frozen_encoder": 0.036606,
+          "p95_ratio": 1.2374792401909902,
+          "checkpoint_bytes": -648064.0,
+          "checkpoint_bytes_reduction_fraction": 0.8031319051059521
+        },
+        "decision": {
+          "status": "diagnostic",
+          "checks": {
+            "mean_accuracy_ge_compact96_mean_minus_0.005": true,
+            "mean_macro_f1_ge_compact96_mean_minus_0.005": true,
+            "mean_head_p95_le_compact96_mean_times_1.05": false,
+            "all_checkpoint_bytes_lt_308361": true
+          }
+        }
+      }
+    },
+    "runner_results": [
+      {
+        "task_id": "dragonrange-specialist-deploy-smoke-20270101",
+        "resource": "dragonrange",
+        "seed": 345,
+        "status": "done",
+        "returncode": 0,
+        "missing_files": [],
+        "remote_cleanup_ok": true,
+        "reused_existing_result": false,
+        "data_hashes_match_compact96": true
+      },
+      {
+        "task_id": "dragonrange-base-models-smoke-retry1-20270101",
+        "resource": "dragonrange",
+        "seed": 346,
+        "status": "done",
+        "returncode": 0,
+        "missing_files": [],
+        "remote_cleanup_ok": true,
+        "reused_existing_result": false,
+        "data_hashes_match_compact96": true
+      }
+    ],
+    "remote_temp_cleanup": {
+      "all_runs_cleaned_remote_workdir": true
+    },
+    "queue_after_release": {
+      "leases": 0,
+      "plan_revision": 1682,
+      "digest": "3e824b774ea9ef7c0e5ea181506d4169769e6b16339d7a2bf27894f536a1ef7a",
+      "tasks": {
+        "dragonrange-specialist-deploy-smoke-20270101": "done",
+        "dragonrange-base-models-smoke-retry1-20270101": "done"
+      }
+    },
+    "limitations": [
+      "Source Speech Commands keyword labels (yes/no/up/down/left/right/on/off/stop/go) remain separate from HyperReactor four-way policy labels; no mapping to policy labels is asserted.",
+      "Latency is head-only p95 after the frozen Whisper-small encoder, measured on one precomputed feature row with CUDA synchronization; it excludes audio capture, feature extraction, encoder inference, streaming, and end-to-end latency.",
+      "Frozen encoder comparison only; the small trained MLP head is the only learned component and both variants share the same frozen encoder features within each seed run.",
+      "Seeds 345/346 are new for this wave; data, label selection, preprocessing, feature extraction, optimizer, epochs, batch order, evaluation, and latency protocol match compact96 except hidden width (96 -> 64/48) and feature-extraction batch size (16 -> 8) for the 7 GiB VRAM dragonrange GPU.",
+      "Executed sequentially on dragonrange (one GPU, queue capacity 7 GiB VRAM / 15 GiB RAM) after GPUHub a/b SSH probes became unknown; device/GPU differs from compact96 GPUHub hosts, and head-only latency is hardware-dependent.",
+      "Descriptive footprint/latency Pareto evidence only; not a production default and grants no execution authority.",
+      "Raw audio/private checkpoints remain outside the repository; published evidence contains only metrics, hashes, and relative paths."
+    ]
+  },
+  "training_wave_aggregate_sha256": "93f36e435fce30ea05c805a78e143bf84bcf1d08d3ad529aa2ae7f7b80ce5b62",
+  "latency_remeasure_aggregate": {
+    "schema": "hyperreactor.speech-commands.compact64-48.latency-remeasure-eval.aggregate/1",
+    "wave": "SPEECH-COMMANDS-COMPACT64-48-LATENCY-EVAL-WAVE-20270102",
+    "dataset": "Google Speech Commands v0.02 speaker-disjoint ten-label split derived from the public validation shard, identical to compact96",
+    "model_variant": "Whisper-small frozen encoder plus compact96/compact64/compact48 MLP heads",
+    "evaluation_only": {
+      "training_performed": false,
+      "new_checkpoints_saved": false,
+      "existing_checkpoints_or_manifest_modified": false,
+      "existing_artifacts_modified": false,
+      "github_publishing_touched": false,
+      "effect_invoked": false
+    },
+    "protocol": {
+      "rounds": 5,
+      "warmup_calls_per_round": 20,
+      "timed_repeats_per_round": 200,
+      "feature_batch": 16,
+      "compare_feature_batch": 8,
+      "primary_head_mode": "post-training train mode (Dropout 0.10 active; matches original scripts which never call .eval())",
+      "secondary_head_mode": "eval mode diagnostic only (not used for criterion)",
+      "probe": "dx[:1] float32 [1,768] on cuda:0 from frozen Whisper-small validation features (614 rows, labels 0..9)",
+      "per_head_p95_definition": "arithmetic mean of all 5 predeclared round p95s; round p95 = sorted timed values[int(0.95*200)-1]/1e6; no round/seed/node exclusion",
+      "head_order": [
+        "compact96_gpuhub_a",
+        "compact64_seed345",
+        "compact48_seed345",
+        "compact96_gpuhub_b",
+        "compact64_seed346",
+        "compact48_seed346"
+      ],
+      "p95_pooling": "architecture mean over 2 seeds x 2 GPUHub nodes equally",
+      "omp_mkl_threads": 8,
+      "lease_seconds": 10800,
+      "node_protocol_summary": {
+        "rounds": 5,
+        "warmup": 20,
+        "repeats": 200,
+        "primary_head_mode": "post-training train mode (Dropout active)",
+        "secondary_head_mode": "eval mode diagnostic only",
+        "feature_source": "compact96-derived validation parquet (614 rows), frozen Whisper-small encoder mean-pooled features, batch=16",
+        "probe": "dx[:1] float32 [1,768] on cuda:0",
+        "p95_per_round": "sorted_round_values[int(0.95*200)-1]/1e6",
+        "p95_per_head": "arithmetic mean of all 5 round p95 values",
+        "head_order": [
+          "compact96_gpuhub_a",
+          "compact64_seed345",
+          "compact48_seed345",
+          "compact96_gpuhub_b",
+          "compact64_seed346",
+          "compact48_seed346"
+        ]
+      },
+      "per_node_validation_features": {
+        "gpuhub-a": {
+          "rows": 614,
+          "label_counts": {
+            "0": 63,
+            "1": 71,
+            "2": 61,
+            "3": 60,
+            "4": 62,
+            "5": 58,
+            "6": 56,
+            "7": 64,
+            "8": 55,
+            "9": 64
+          },
+          "shape": [
+            614,
+            768
+          ],
+          "dtype": "torch.float32",
+          "feature_batch": 16,
+          "feature_sha256": "b7545adcefb46b1cad8164f2f60c1a336691cb92939f3d2a2bdea10f78bc1679",
+          "probe_shape": [
+            1,
+            768
+          ],
+          "probe_sha256": "ce9e712d69c5320ce90fcdc3443c1ef41f574a74c7716576667cf967da60488d",
+          "training_wave_reference_validation_feature_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+          "primary_matches_training_wave_reference_validation_feature_sha256": false,
+          "compare_batch": {
+            "batch": 8,
+            "shape": [
+              614,
+              768
+            ],
+            "dtype": "torch.float32",
+            "feature_sha256": "8aa1c1be820e800a62bf78f061811d34ec81dccec56e6fbfa3051d43de0c1c4d",
+            "probe_sha256": "793faeadbdaa9db296cdd61442f1e02bd9eaddfaa7934b40b02e1c537adbac84",
+            "matches_training_wave_reference_validation_feature_sha256": false,
+            "identical_to_primary_features": false
+          },
+          "validation_parquet_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+          "feature_extraction_seconds": 9.41039307974279
+        },
+        "gpuhub-b": {
+          "rows": 614,
+          "label_counts": {
+            "0": 63,
+            "1": 71,
+            "2": 61,
+            "3": 60,
+            "4": 62,
+            "5": 58,
+            "6": 56,
+            "7": 64,
+            "8": 55,
+            "9": 64
+          },
+          "shape": [
+            614,
+            768
+          ],
+          "dtype": "torch.float32",
+          "feature_batch": 16,
+          "feature_sha256": "b7545adcefb46b1cad8164f2f60c1a336691cb92939f3d2a2bdea10f78bc1679",
+          "probe_shape": [
+            1,
+            768
+          ],
+          "probe_sha256": "ce9e712d69c5320ce90fcdc3443c1ef41f574a74c7716576667cf967da60488d",
+          "training_wave_reference_validation_feature_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+          "primary_matches_training_wave_reference_validation_feature_sha256": false,
+          "compare_batch": {
+            "batch": 8,
+            "shape": [
+              614,
+              768
+            ],
+            "dtype": "torch.float32",
+            "feature_sha256": "8aa1c1be820e800a62bf78f061811d34ec81dccec56e6fbfa3051d43de0c1c4d",
+            "probe_sha256": "793faeadbdaa9db296cdd61442f1e02bd9eaddfaa7934b40b02e1c537adbac84",
+            "matches_training_wave_reference_validation_feature_sha256": false,
+            "identical_to_primary_features": false
+          },
+          "validation_parquet_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+          "feature_extraction_seconds": 9.641336010070518
+        }
+      }
+    },
+    "heads": {
+      "compact96_gpuhub_a": {
+        "architecture": "compact96",
+        "hidden_units": 96,
+        "seed": 181,
+        "published_node_for_compact96": "gpuhub-a",
+        "checkpoint": {
+          "relative_path": "artifacts/speech-commands-compact96-gpuhub-a-20270101/result.pt",
+          "sha256": "e1f2767de671233ca155adddbbe93bfcb4901a3d3c7bce69453c9c3858bebc8f",
+          "bytes": 308361,
+          "sha256_verified_on_both_nodes": true,
+          "bytes_verified_on_both_nodes": true
+        },
+        "recorded_training_result": {
+          "relative_path": "artifacts/speech-commands-compact96-gpuhub-a-20270101/result.json",
+          "sha256": "4a28ee3819ccb560124b1855607d87ca8fb9ceb27e97575090f898067ebc1937",
+          "accuracy": 0.9609120521172638,
+          "macro_f1": 0.9622068971435656,
+          "p95_ms_head_only": 0.160412,
+          "latency_source_hardware": "gpuhub-a/gpuhub-b (compact96 published runs)"
+        },
+        "node_results": {
+          "gpuhub-a": {
+            "p95_ms_post_training_mode": 0.10846419999999998,
+            "round_p95_ms_post_training_mode": [
+              0.249627,
+              0.07295,
+              0.073192,
+              0.073271,
+              0.073281
+            ],
+            "first_round_p95_ms_post_training_mode": 0.249627,
+            "round_p95_min_ms": 0.07295,
+            "round_p95_max_ms": 0.249627,
+            "round_p95_cv": 0.7275443621531086,
+            "p95_round_bootstrap_95ci_ms": [
+              0.0730804,
+              0.17906879999999997
+            ],
+            "pooled_sample_p95_ms": 0.233016,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.2321,
+              0.234016
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.1541184,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.517049,
+              0.06335,
+              0.063436,
+              0.063406,
+              0.063351
+            ],
+            "eval_mode_accuracy": 0.9641693811074918,
+            "eval_mode_macro_f1": 0.9652905906225573,
+            "post_training_mode_accuracy_mean": 0.9657980456026058,
+            "post_training_mode_macro_f1_mean": 0.9668167649871107,
+            "delta_eval_mode_minus_recorded_accuracy": 0.0032573289902280145,
+            "delta_eval_mode_minus_recorded_macro_f1": 0.0030836934789917336
+          },
+          "gpuhub-b": {
+            "p95_ms_post_training_mode": 0.1046828,
+            "round_p95_ms_post_training_mode": [
+              0.214349,
+              0.077478,
+              0.079282,
+              0.074701,
+              0.077604
+            ],
+            "first_round_p95_ms_post_training_mode": 0.214349,
+            "round_p95_min_ms": 0.074701,
+            "round_p95_max_ms": 0.214349,
+            "round_p95_cv": 0.5858392394934889,
+            "p95_round_bootstrap_95ci_ms": [
+              0.07617260000000001,
+              0.15962579999999998
+            ],
+            "pooled_sample_p95_ms": 0.157951,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.156205,
+              0.160587
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.0778636,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.122862,
+              0.06494,
+              0.064739,
+              0.065242,
+              0.071535
+            ],
+            "eval_mode_accuracy": 0.9641693811074918,
+            "eval_mode_macro_f1": 0.9652905906225573,
+            "post_training_mode_accuracy_mean": 0.9657980456026058,
+            "post_training_mode_macro_f1_mean": 0.9668167649871107,
+            "delta_eval_mode_minus_recorded_accuracy": 0.0032573289902280145,
+            "delta_eval_mode_minus_recorded_macro_f1": 0.0030836934789917336
+          }
+        },
+        "cross_node": {
+          "p95_ms_mean": 0.10657349999999999,
+          "delta_b_minus_a_ms": -0.0037813999999999764,
+          "ratio_b_over_a": 0.9651368838750484,
+          "eval_mode_accuracy_consistent": true,
+          "eval_mode_macro_f1_consistent": true
+        }
+      },
+      "compact96_gpuhub_b": {
+        "architecture": "compact96",
+        "hidden_units": 96,
+        "seed": 182,
+        "published_node_for_compact96": "gpuhub-b",
+        "checkpoint": {
+          "relative_path": "artifacts/speech-commands-compact96-gpuhub-b-20270101/result.pt",
+          "sha256": "6d7173c23e1ad4d2df4a7082ecbb6df68e08dec42cf47b5ffeaf0cc4b23f5908",
+          "bytes": 308361,
+          "sha256_verified_on_both_nodes": true,
+          "bytes_verified_on_both_nodes": true
+        },
+        "recorded_training_result": {
+          "relative_path": "artifacts/speech-commands-compact96-gpuhub-b-20270101/result.json",
+          "sha256": "d2c558991e3d3594da72160af513d0db81558b98bba632595ba0a94a4a9434a6",
+          "accuracy": 0.9771986970684039,
+          "macro_f1": 0.977346831334074,
+          "p95_ms_head_only": 0.115813,
+          "latency_source_hardware": "gpuhub-a/gpuhub-b (compact96 published runs)"
+        },
+        "node_results": {
+          "gpuhub-a": {
+            "p95_ms_post_training_mode": 0.0812474,
+            "round_p95_ms_post_training_mode": [
+              0.113238,
+              0.073154,
+              0.073392,
+              0.073013,
+              0.07344
+            ],
+            "first_round_p95_ms_post_training_mode": 0.113238,
+            "round_p95_min_ms": 0.073013,
+            "round_p95_max_ms": 0.113238,
+            "round_p95_cv": 0.2201195279639054,
+            "p95_round_bootstrap_95ci_ms": [
+              0.0731266,
+              0.097252
+            ],
+            "pooled_sample_p95_ms": 0.110913,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.110212,
+              0.111249
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.06654020000000001,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.079792,
+              0.063032,
+              0.063473,
+              0.062924,
+              0.06348
+            ],
+            "eval_mode_accuracy": 0.9739413680781759,
+            "eval_mode_macro_f1": 0.9742078260001479,
+            "post_training_mode_accuracy_mean": 0.9742671009771987,
+            "post_training_mode_macro_f1_mean": 0.9745447715885549,
+            "delta_eval_mode_minus_recorded_accuracy": -0.0032573289902280145,
+            "delta_eval_mode_minus_recorded_macro_f1": -0.0031390053339260815
+          },
+          "gpuhub-b": {
+            "p95_ms_post_training_mode": 0.087144,
+            "round_p95_ms_post_training_mode": [
+              0.117771,
+              0.077882,
+              0.077465,
+              0.079918,
+              0.082684
+            ],
+            "first_round_p95_ms_post_training_mode": 0.117771,
+            "round_p95_min_ms": 0.077465,
+            "round_p95_max_ms": 0.117771,
+            "round_p95_cv": 0.1978931255699148,
+            "p95_round_bootstrap_95ci_ms": [
+              0.0782058,
+              0.1026298
+            ],
+            "pooled_sample_p95_ms": 0.105411,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.104963,
+              0.107477
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.0690898,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.079099,
+              0.069406,
+              0.064755,
+              0.065925,
+              0.066264
+            ],
+            "eval_mode_accuracy": 0.9739413680781759,
+            "eval_mode_macro_f1": 0.9742078260001479,
+            "post_training_mode_accuracy_mean": 0.9742671009771987,
+            "post_training_mode_macro_f1_mean": 0.9745447715885549,
+            "delta_eval_mode_minus_recorded_accuracy": -0.0032573289902280145,
+            "delta_eval_mode_minus_recorded_macro_f1": -0.0031390053339260815
+          }
+        },
+        "cross_node": {
+          "p95_ms_mean": 0.0841957,
+          "delta_b_minus_a_ms": 0.005896600000000002,
+          "ratio_b_over_a": 1.072575860889087,
+          "eval_mode_accuracy_consistent": true,
+          "eval_mode_macro_f1_consistent": true
+        }
+      },
+      "compact64_seed345": {
+        "architecture": "compact64",
+        "hidden_units": 64,
+        "seed": 345,
+        "published_node_for_compact96": null,
+        "checkpoint": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.pt",
+          "sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad",
+          "bytes": 208713,
+          "sha256_verified_on_both_nodes": true,
+          "bytes_verified_on_both_nodes": true
+        },
+        "recorded_training_result": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.json",
+          "sha256": "33e8a73d2818308c99559f41e2d44b52c0716e2e92b590b63ccc17f011a44783",
+          "accuracy": 0.9755700325732899,
+          "macro_f1": 0.9756626627007796,
+          "p95_ms_head_only": 0.1467,
+          "latency_source_hardware": "dragonrange RTX 4060 Laptop 8GB (training wave)"
+        },
+        "node_results": {
+          "gpuhub-a": {
+            "p95_ms_post_training_mode": 0.1032872,
+            "round_p95_ms_post_training_mode": [
+              0.23251,
+              0.071198,
+              0.07075,
+              0.070862,
+              0.071116
+            ],
+            "first_round_p95_ms_post_training_mode": 0.23251,
+            "round_p95_min_ms": 0.07075,
+            "round_p95_max_ms": 0.23251,
+            "round_p95_cv": 0.6993893833668501,
+            "p95_round_bootstrap_95ci_ms": [
+              0.070868,
+              0.16790159999999998
+            ],
+            "pooled_sample_p95_ms": 0.224882,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.224191,
+              0.226287
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.0645362,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.077925,
+              0.061421,
+              0.061037,
+              0.061035,
+              0.061263
+            ],
+            "eval_mode_accuracy": 0.9804560260586319,
+            "eval_mode_macro_f1": 0.980774780274532,
+            "post_training_mode_accuracy_mean": 0.9749185667752442,
+            "post_training_mode_macro_f1_mean": 0.9750429298897172,
+            "delta_eval_mode_minus_recorded_accuracy": 0.004885993485342022,
+            "delta_eval_mode_minus_recorded_macro_f1": 0.005112117573752406
+          },
+          "gpuhub-b": {
+            "p95_ms_post_training_mode": 0.1061502,
+            "round_p95_ms_post_training_mode": [
+              0.227658,
+              0.08408,
+              0.072686,
+              0.07254,
+              0.073787
+            ],
+            "first_round_p95_ms_post_training_mode": 0.227658,
+            "round_p95_min_ms": 0.07254,
+            "round_p95_max_ms": 0.227658,
+            "round_p95_cv": 0.6415035548299258,
+            "p95_round_bootstrap_95ci_ms": [
+              0.072877,
+              0.16615482999999978
+            ],
+            "pooled_sample_p95_ms": 0.222626,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.219205,
+              0.223717
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.0686216,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.081117,
+              0.062286,
+              0.062742,
+              0.069303,
+              0.06766
+            ],
+            "eval_mode_accuracy": 0.9804560260586319,
+            "eval_mode_macro_f1": 0.980774780274532,
+            "post_training_mode_accuracy_mean": 0.9749185667752442,
+            "post_training_mode_macro_f1_mean": 0.9750429298897172,
+            "delta_eval_mode_minus_recorded_accuracy": 0.004885993485342022,
+            "delta_eval_mode_minus_recorded_macro_f1": 0.005112117573752406
+          }
+        },
+        "cross_node": {
+          "p95_ms_mean": 0.1047187,
+          "delta_b_minus_a_ms": 0.0028630000000000044,
+          "ratio_b_over_a": 1.0277188267278037,
+          "eval_mode_accuracy_consistent": true,
+          "eval_mode_macro_f1_consistent": true
+        }
+      },
+      "compact64_seed346": {
+        "architecture": "compact64",
+        "hidden_units": 64,
+        "seed": 346,
+        "published_node_for_compact96": null,
+        "checkpoint": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.pt",
+          "sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75",
+          "bytes": 208713,
+          "sha256_verified_on_both_nodes": true,
+          "bytes_verified_on_both_nodes": true
+        },
+        "recorded_training_result": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.json",
+          "sha256": "e1a0a2160c6427641f6c5fb94bca22ad70ad53d179d83323f0ddd06f155934a1",
+          "accuracy": 0.9771986970684039,
+          "macro_f1": 0.9773066170663064,
+          "p95_ms_head_only": 0.235,
+          "latency_source_hardware": "dragonrange RTX 4060 Laptop 8GB (training wave)"
+        },
+        "node_results": {
+          "gpuhub-a": {
+            "p95_ms_post_training_mode": 0.0755768,
+            "round_p95_ms_post_training_mode": [
+              0.094252,
+              0.071096,
+              0.070889,
+              0.07058,
+              0.071067
+            ],
+            "first_round_p95_ms_post_training_mode": 0.094252,
+            "round_p95_min_ms": 0.07058,
+            "round_p95_max_ms": 0.094252,
+            "round_p95_cv": 0.13816108044756895,
+            "p95_round_bootstrap_95ci_ms": [
+              0.0707748,
+              0.08490768999999998
+            ],
+            "pooled_sample_p95_ms": 0.093123,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.092749,
+              0.093318
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.0616198,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.063309,
+              0.061229,
+              0.061427,
+              0.060944,
+              0.06119
+            ],
+            "eval_mode_accuracy": 0.9755700325732899,
+            "eval_mode_macro_f1": 0.9759088102871667,
+            "post_training_mode_accuracy_mean": 0.9697068403908794,
+            "post_training_mode_macro_f1_mean": 0.9702209411078269,
+            "delta_eval_mode_minus_recorded_accuracy": -0.0016286644951140072,
+            "delta_eval_mode_minus_recorded_macro_f1": -0.0013978067791396986
+          },
+          "gpuhub-b": {
+            "p95_ms_post_training_mode": 0.0767168,
+            "round_p95_ms_post_training_mode": [
+              0.092559,
+              0.073065,
+              0.072726,
+              0.072413,
+              0.072821
+            ],
+            "first_round_p95_ms_post_training_mode": 0.092559,
+            "round_p95_min_ms": 0.072413,
+            "round_p95_max_ms": 0.092559,
+            "round_p95_cv": 0.1154784750903468,
+            "p95_round_bootstrap_95ci_ms": [
+              0.072606,
+              0.084631345
+            ],
+            "pooled_sample_p95_ms": 0.090987,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.088406,
+              0.091432
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.067843,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.075939,
+              0.062653,
+              0.069291,
+              0.068864,
+              0.062468
+            ],
+            "eval_mode_accuracy": 0.9755700325732899,
+            "eval_mode_macro_f1": 0.9759088102871667,
+            "post_training_mode_accuracy_mean": 0.9697068403908794,
+            "post_training_mode_macro_f1_mean": 0.9702209411078269,
+            "delta_eval_mode_minus_recorded_accuracy": -0.0016286644951140072,
+            "delta_eval_mode_minus_recorded_macro_f1": -0.0013978067791396986
+          }
+        },
+        "cross_node": {
+          "p95_ms_mean": 0.0761468,
+          "delta_b_minus_a_ms": 0.0011400000000000021,
+          "ratio_b_over_a": 1.015083994029914,
+          "eval_mode_accuracy_consistent": true,
+          "eval_mode_macro_f1_consistent": true
+        }
+      },
+      "compact48_seed345": {
+        "architecture": "compact48",
+        "hidden_units": 48,
+        "seed": 345,
+        "published_node_for_compact96": null,
+        "checkpoint": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.pt",
+          "sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
+          "bytes": 158857,
+          "sha256_verified_on_both_nodes": true,
+          "bytes_verified_on_both_nodes": true
+        },
+        "recorded_training_result": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.json",
+          "sha256": "e891df1c14a844b33604fe763b1495cfb731b373acc27453757b980a4ba12a8c",
+          "accuracy": 0.9771986970684039,
+          "macro_f1": 0.9775111459792706,
+          "p95_ms_head_only": 0.2069,
+          "latency_source_hardware": "dragonrange RTX 4060 Laptop 8GB (training wave)"
+        },
+        "node_results": {
+          "gpuhub-a": {
+            "p95_ms_post_training_mode": 0.0852422,
+            "round_p95_ms_post_training_mode": [
+              0.142356,
+              0.070865,
+              0.07104,
+              0.071011,
+              0.070939
+            ],
+            "first_round_p95_ms_post_training_mode": 0.142356,
+            "round_p95_min_ms": 0.070865,
+            "round_p95_max_ms": 0.142356,
+            "round_p95_cv": 0.374552239305862,
+            "p95_round_bootstrap_95ci_ms": [
+              0.0709234,
+              0.11380374500000003
+            ],
+            "pooled_sample_p95_ms": 0.140004,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.139541,
+              0.14069
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.0643782,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.077392,
+              0.061289,
+              0.060854,
+              0.061151,
+              0.061205
+            ],
+            "eval_mode_accuracy": 0.9755700325732899,
+            "eval_mode_macro_f1": 0.9758384834016993,
+            "post_training_mode_accuracy_mean": 0.9765472312703583,
+            "post_training_mode_macro_f1_mean": 0.9766755414721274,
+            "delta_eval_mode_minus_recorded_accuracy": -0.0016286644951140072,
+            "delta_eval_mode_minus_recorded_macro_f1": -0.00167266257757126
+          },
+          "gpuhub-b": {
+            "p95_ms_post_training_mode": 0.0885998,
+            "round_p95_ms_post_training_mode": [
+              0.150736,
+              0.073455,
+              0.07294,
+              0.072504,
+              0.073364
+            ],
+            "first_round_p95_ms_post_training_mode": 0.150736,
+            "round_p95_min_ms": 0.072504,
+            "round_p95_max_ms": 0.150736,
+            "round_p95_cv": 0.39206916468618347,
+            "p95_round_bootstrap_95ci_ms": [
+              0.072848,
+              0.11963512500000002
+            ],
+            "pooled_sample_p95_ms": 0.147826,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.130015,
+              0.148779
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.06662280000000001,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.076236,
+              0.06231,
+              0.062781,
+              0.062515,
+              0.069272
+            ],
+            "eval_mode_accuracy": 0.9755700325732899,
+            "eval_mode_macro_f1": 0.9758384834016993,
+            "post_training_mode_accuracy_mean": 0.9765472312703583,
+            "post_training_mode_macro_f1_mean": 0.9766755414721274,
+            "delta_eval_mode_minus_recorded_accuracy": -0.0016286644951140072,
+            "delta_eval_mode_minus_recorded_macro_f1": -0.00167266257757126
+          }
+        },
+        "cross_node": {
+          "p95_ms_mean": 0.086921,
+          "delta_b_minus_a_ms": 0.0033576000000000022,
+          "ratio_b_over_a": 1.0393889411582526,
+          "eval_mode_accuracy_consistent": true,
+          "eval_mode_macro_f1_consistent": true
+        }
+      },
+      "compact48_seed346": {
+        "architecture": "compact48",
+        "hidden_units": 48,
+        "seed": 346,
+        "published_node_for_compact96": null,
+        "checkpoint": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.pt",
+          "sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a",
+          "bytes": 158857,
+          "sha256_verified_on_both_nodes": true,
+          "bytes_verified_on_both_nodes": true
+        },
+        "recorded_training_result": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.json",
+          "sha256": "39378b97d082c58f6c795a0fcdf7e2fc52e5a03e6984923a97d1d827159d7df3",
+          "accuracy": 0.9739413680781759,
+          "macro_f1": 0.9742207452421411,
+          "p95_ms_head_only": 0.1746,
+          "latency_source_hardware": "dragonrange RTX 4060 Laptop 8GB (training wave)"
+        },
+        "node_results": {
+          "gpuhub-a": {
+            "p95_ms_post_training_mode": 0.0715596,
+            "round_p95_ms_post_training_mode": [
+              0.073914,
+              0.070984,
+              0.070789,
+              0.071086,
+              0.071025
+            ],
+            "first_round_p95_ms_post_training_mode": 0.073914,
+            "round_p95_min_ms": 0.070789,
+            "round_p95_max_ms": 0.073914,
+            "round_p95_cv": 0.018457847897484746,
+            "p95_round_bootstrap_95ci_ms": [
+              0.07090574,
+              0.0727502
+            ],
+            "pooled_sample_p95_ms": 0.07301,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.072623,
+              0.073407
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.0612786,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.061402,
+              0.060917,
+              0.061265,
+              0.061378,
+              0.061431
+            ],
+            "eval_mode_accuracy": 0.9804560260586319,
+            "eval_mode_macro_f1": 0.9807980933412098,
+            "post_training_mode_accuracy_mean": 0.9752442996742671,
+            "post_training_mode_macro_f1_mean": 0.9754014738660552,
+            "delta_eval_mode_minus_recorded_accuracy": 0.006514657980456029,
+            "delta_eval_mode_minus_recorded_macro_f1": 0.006577348099068736
+          },
+          "gpuhub-b": {
+            "p95_ms_post_training_mode": 0.0738432,
+            "round_p95_ms_post_training_mode": [
+              0.077908,
+              0.073418,
+              0.072193,
+              0.072828,
+              0.072869
+            ],
+            "first_round_p95_ms_post_training_mode": 0.077908,
+            "round_p95_min_ms": 0.072193,
+            "round_p95_max_ms": 0.077908,
+            "round_p95_cv": 0.03132779299438106,
+            "p95_round_bootstrap_95ci_ms": [
+              0.0725732,
+              0.0758842
+            ],
+            "pooled_sample_p95_ms": 0.07381,
+            "pooled_sample_p95_bootstrap_95ci_ms": [
+              0.073225,
+              0.074341
+            ],
+            "p95_ms_eval_mode_diagnostic": 0.0652254,
+            "round_p95_ms_eval_mode_diagnostic": [
+              0.062721,
+              0.062522,
+              0.062941,
+              0.069022,
+              0.068921
+            ],
+            "eval_mode_accuracy": 0.9804560260586319,
+            "eval_mode_macro_f1": 0.9807980933412098,
+            "post_training_mode_accuracy_mean": 0.9752442996742671,
+            "post_training_mode_macro_f1_mean": 0.9754014738660552,
+            "delta_eval_mode_minus_recorded_accuracy": 0.006514657980456029,
+            "delta_eval_mode_minus_recorded_macro_f1": 0.006577348099068736
+          }
+        },
+        "cross_node": {
+          "p95_ms_mean": 0.0727014,
+          "delta_b_minus_a_ms": 0.0022835999999999967,
+          "ratio_b_over_a": 1.0319118608823974,
+          "eval_mode_accuracy_consistent": true,
+          "eval_mode_macro_f1_consistent": true
+        }
+      }
+    },
+    "per_architecture": {
+      "compact96": {
+        "head_keys": [
+          "compact96_gpuhub_a",
+          "compact96_gpuhub_b"
+        ],
+        "seeds": [
+          181,
+          182
+        ],
+        "hidden_units": 96,
+        "checkpoint_bytes": 308361,
+        "checkpoint_bytes_variants": [
+          308361,
+          308361
+        ],
+        "mean_p95_ms_primary": 0.0953846,
+        "mean_p95_ms_by_node": {
+          "gpuhub-a": 0.09485579999999999,
+          "gpuhub-b": 0.09591340000000001
+        },
+        "mean_p95_ms_by_head_cross_node": {
+          "compact96_gpuhub_a": 0.10657349999999999,
+          "compact96_gpuhub_b": 0.0841957
+        },
+        "mean_p95_ms_bootstrap_95ci_over_rounds": [
+          0.07776378875,
+          0.11970474875
+        ],
+        "mean_p95_ms_eval_mode_diagnostic": 0.091903,
+        "mean_first_round_p95_ms_diagnostic": 0.17374625,
+        "max_round_p95_cv": 0.7275443621531086,
+        "median_round_p95_cv": 0.4029793837286972,
+        "round_count": 20
+      },
+      "compact64": {
+        "head_keys": [
+          "compact64_seed345",
+          "compact64_seed346"
+        ],
+        "seeds": [
+          345,
+          346
+        ],
+        "hidden_units": 64,
+        "checkpoint_bytes": 208713,
+        "checkpoint_bytes_variants": [
+          208713,
+          208713
+        ],
+        "mean_p95_ms_primary": 0.09043275,
+        "mean_p95_ms_by_node": {
+          "gpuhub-a": 0.089432,
+          "gpuhub-b": 0.0914335
+        },
+        "mean_p95_ms_by_head_cross_node": {
+          "compact64_seed345": 0.1047187,
+          "compact64_seed346": 0.0761468
+        },
+        "mean_p95_ms_bootstrap_95ci_over_rounds": [
+          0.07359693125000003,
+          0.11436875375
+        ],
+        "mean_p95_ms_eval_mode_diagnostic": 0.06565515,
+        "mean_first_round_p95_ms_diagnostic": 0.16174475,
+        "max_round_p95_cv": 0.6993893833668501,
+        "median_round_p95_cv": 0.38983231763874737,
+        "round_count": 20
+      },
+      "compact48": {
+        "head_keys": [
+          "compact48_seed345",
+          "compact48_seed346"
+        ],
+        "seeds": [
+          345,
+          346
+        ],
+        "hidden_units": 48,
+        "checkpoint_bytes": 158857,
+        "checkpoint_bytes_variants": [
+          158857,
+          158857
+        ],
+        "mean_p95_ms_primary": 0.0798112,
+        "mean_p95_ms_by_node": {
+          "gpuhub-a": 0.0784009,
+          "gpuhub-b": 0.0812215
+        },
+        "mean_p95_ms_by_head_cross_node": {
+          "compact48_seed345": 0.086921,
+          "compact48_seed346": 0.0727014
+        },
+        "mean_p95_ms_bootstrap_95ci_over_rounds": [
+          0.07205763374999999,
+          0.09116367875
+        ],
+        "mean_p95_ms_eval_mode_diagnostic": 0.06437625,
+        "mean_first_round_p95_ms_diagnostic": 0.11122850000000001,
+        "max_round_p95_cv": 0.39206916468618347,
+        "median_round_p95_cv": 0.20294001615012153,
+        "round_count": 20
+      }
+    },
+    "same_run_compact96_baseline": {
+      "mean_p95_ms": 0.0953846,
+      "mean_p95_ms_by_node": {
+        "gpuhub-a": 0.09485579999999999,
+        "gpuhub-b": 0.09591340000000001
+      },
+      "mean_p95_ms_by_head_cross_node": {
+        "compact96_gpuhub_a": 0.10657349999999999,
+        "compact96_gpuhub_b": 0.0841957
+      },
+      "bootstrap_95ci_over_rounds_ms": [
+        0.07776378875,
+        0.11970474875
+      ],
+      "calculation": "arithmetic mean over 2 seeds x 2 GPUHub nodes of per-head p95 (each per-head p95 = mean of 5 predeclared rounds in post-training train mode)",
+      "is_primary_baseline": true
+    },
+    "published_compact96_baseline_reference": {
+      "mean_p95_ms": 0.1381125,
+      "mean_accuracy": 0.9690553745928339,
+      "mean_macro_f1": 0.9697768642388198,
+      "checkpoint_bytes": 308361,
+      "per_node_p95_ms": {
+        "gpuhub-a": 0.160412,
+        "gpuhub-b": 0.115813
+      },
+      "evidence_relative_path": "artifacts/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.json",
+      "evidence_sha256": "a82ba807ccc344db62e25024514256e0b268c9e762f92b493f869112f63d78ea",
+      "role": "reported for comparison; primary latency criterion uses same-run compact96 baseline"
+    },
+    "predeclared_decision_rule": {
+      "scope": "per variant independently; evaluation-only; no rule tuning; all seeds/nodes/rounds retained",
+      "accuracy_condition_reference": "training wave already passed: 2-seed mean validation accuracy >= compact96 mean accuracy - 0.005",
+      "macro_f1_condition_reference": "training wave already passed: 2-seed mean macro-F1 >= compact96 mean macro-F1 - 0.005",
+      "bytes_condition_reference": "both seed checkpoints < 308361 bytes",
+      "latency_condition": "variant GPUHub same-run mean head-only p95 <= 1.05 * same-run GPUHub compact96 mean head-only p95",
+      "variant_mean_definition": "equal-weight arithmetic mean over 2 seeds x 2 GPUHub nodes of per-head p95 (post-training train mode, mean of 5 rounds)",
+      "training_wave_predeclared_rule_text": "status is compact_footprint_advisory_candidate iff mean accuracy >= compact96 mean accuracy - 0.005 AND mean macro-F1 >= compact96 mean macro-F1 - 0.005 AND mean head-only p95 <= compact96 mean head-only p95 * 1.05 AND checkpoint_bytes < 308361; otherwise diagnostic",
+      "same_hardware_latency_rule_text": "hardware_matched_latency_criterion_passed iff variant same-run GPUHub mean head-only p95 <= 1.05 * same-run GPUHub compact96 mean head-only p95; combined with verified training-wave accuracy/macro-F1/bytes conditions, recommend compact_footprint_advisory_candidate, else diagnostic."
+    },
+    "training_wave_accuracy_bytes_reference": {
+      "compact96_mean": {
+        "accuracy": 0.9690553745928339,
+        "macro_f1": 0.9697768642388198,
+        "checkpoint_bytes": 308361
+      },
+      "tolerance": 0.005,
+      "thresholds": {
+        "mean_accuracy_min_inclusive": 0.9640553745928339,
+        "mean_macro_f1_min_inclusive": 0.9647768642388198,
+        "checkpoint_bytes_max_exclusive": 308361
+      },
+      "variants": {
+        "compact64": {
+          "mean_accuracy": 0.9763843648208469,
+          "accuracy_threshold_min_inclusive": 0.9640553745928339,
+          "accuracy_passed": true,
+          "mean_macro_f1": 0.976484639883543,
+          "macro_f1_threshold_min_inclusive": 0.9647768642388198,
+          "macro_f1_passed": true,
+          "checkpoint_bytes_each": [
+            208713,
+            208713
+          ],
+          "checkpoint_bytes_max_exclusive": 308361,
+          "bytes_passed": true,
+          "accuracy_bytes_conditions_passed": true,
+          "per_head_recorded": {
+            "compact64_seed345": {
+              "accuracy": 0.9755700325732899,
+              "macro_f1": 0.9756626627007796,
+              "checkpoint_bytes": 208713,
+              "checkpoint_sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad"
+            },
+            "compact64_seed346": {
+              "accuracy": 0.9771986970684039,
+              "macro_f1": 0.9773066170663064,
+              "checkpoint_bytes": 208713,
+              "checkpoint_sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75"
+            }
+          }
+        },
+        "compact48": {
+          "mean_accuracy": 0.9755700325732899,
+          "accuracy_threshold_min_inclusive": 0.9640553745928339,
+          "accuracy_passed": true,
+          "mean_macro_f1": 0.9758659456107058,
+          "macro_f1_threshold_min_inclusive": 0.9647768642388198,
+          "macro_f1_passed": true,
+          "checkpoint_bytes_each": [
+            158857,
+            158857
+          ],
+          "checkpoint_bytes_max_exclusive": 308361,
+          "bytes_passed": true,
+          "accuracy_bytes_conditions_passed": true,
+          "per_head_recorded": {
+            "compact48_seed345": {
+              "accuracy": 0.9771986970684039,
+              "macro_f1": 0.9775111459792706,
+              "checkpoint_bytes": 158857,
+              "checkpoint_sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed"
+            },
+            "compact48_seed346": {
+              "accuracy": 0.9739413680781759,
+              "macro_f1": 0.9742207452421411,
+              "checkpoint_bytes": 158857,
+              "checkpoint_sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a"
+            }
+          }
+        }
+      },
+      "sha_verification": {
+        "compact96_evidence_relative_path": "artifacts/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.json",
+        "compact96_evidence_sha256": "a82ba807ccc344db62e25024514256e0b268c9e762f92b493f869112f63d78ea",
+        "compact64_48_aggregate_relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/aggregate.json",
+        "compact64_48_aggregate_sha256": "93f36e435fce30ea05c805a78e143bf84bcf1d08d3ad529aa2ae7f7b80ce5b62",
+        "per_head_result_json_sha256_verified": {
+          "compact64_seed345": {
+            "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.json",
+            "sha256": "33e8a73d2818308c99559f41e2d44b52c0716e2e92b590b63ccc17f011a44783"
+          },
+          "compact64_seed346": {
+            "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.json",
+            "sha256": "e1a0a2160c6427641f6c5fb94bca22ad70ad53d179d83323f0ddd06f155934a1"
+          },
+          "compact48_seed345": {
+            "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.json",
+            "sha256": "e891df1c14a844b33604fe763b1495cfb731b373acc27453757b980a4ba12a8c"
+          },
+          "compact48_seed346": {
+            "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.json",
+            "sha256": "39378b97d082c58f6c795a0fcdf7e2fc52e5a03e6984923a97d1d827159d7df3"
+          }
+        },
+        "all_checkpoints_sha_and_bytes_verified": true
+      }
+    },
+    "same_hardware_latency_criterion": {
+      "same_run_compact96_mean_p95_ms": 0.0953846,
+      "threshold_le_ms": 0.10015383,
+      "published_compact96_mean_p95_ms": 0.1381125,
+      "threshold_vs_published_le_ms_secondary": 0.145018125,
+      "variants": {
+        "compact64": {
+          "mean_p95_ms_post_training_mode": 0.09043275,
+          "same_run_compact96_mean_p95_ms": 0.0953846,
+          "threshold_le_ms": 0.10015383,
+          "ratio_vs_same_run_compact96": 0.9480854351750703,
+          "delta_vs_same_run_compact96_ms": -0.004951849999999994,
+          "passed": true,
+          "hardware_matched_latency_criterion_passed": true,
+          "vs_published_compact96": {
+            "published_mean_p95_ms": 0.1381125,
+            "threshold_le_ms": 0.145018125,
+            "ratio": 0.6547759978278578,
+            "delta_ms": -0.04767974999999999,
+            "passed_secondary_reference_only": true
+          },
+          "by_node": {
+            "gpuhub-a": {
+              "variant_mean_p95_ms": 0.089432,
+              "compact96_same_node_mean_p95_ms": 0.09485579999999999,
+              "ratio_vs_same_node_compact96": 0.9428205760744204,
+              "passed_vs_same_node_1.05x": true
+            },
+            "gpuhub-b": {
+              "variant_mean_p95_ms": 0.0914335,
+              "compact96_same_node_mean_p95_ms": 0.09591340000000001,
+              "ratio_vs_same_node_compact96": 0.953292240708806,
+              "passed_vs_same_node_1.05x": true
+            }
+          },
+          "bootstrap_95ci_over_rounds_ms": [
+            0.07359693125000003,
+            0.11436875375
+          ]
+        },
+        "compact48": {
+          "mean_p95_ms_post_training_mode": 0.0798112,
+          "same_run_compact96_mean_p95_ms": 0.0953846,
+          "threshold_le_ms": 0.10015383,
+          "ratio_vs_same_run_compact96": 0.8367304575371706,
+          "delta_vs_same_run_compact96_ms": -0.015573400000000001,
+          "passed": true,
+          "hardware_matched_latency_criterion_passed": true,
+          "vs_published_compact96": {
+            "published_mean_p95_ms": 0.1381125,
+            "threshold_le_ms": 0.145018125,
+            "ratio": 0.5778709385464748,
+            "delta_ms": -0.0583013,
+            "passed_secondary_reference_only": true
+          },
+          "by_node": {
+            "gpuhub-a": {
+              "variant_mean_p95_ms": 0.0784009,
+              "compact96_same_node_mean_p95_ms": 0.09485579999999999,
+              "ratio_vs_same_node_compact96": 0.8265272128852427,
+              "passed_vs_same_node_1.05x": true
+            },
+            "gpuhub-b": {
+              "variant_mean_p95_ms": 0.0812215,
+              "compact96_same_node_mean_p95_ms": 0.09591340000000001,
+              "ratio_vs_same_node_compact96": 0.846821194952947,
+              "passed_vs_same_node_1.05x": true
+            }
+          },
+          "bootstrap_95ci_over_rounds_ms": [
+            0.07205763374999999,
+            0.09116367875
+          ]
+        }
+      },
+      "all_variant_latency_conditions_evaluated_independently": true
+    },
+    "variants": {
+      "compact64": {
+        "hidden_units": 64,
+        "mean": {
+          "accuracy": 0.9763843648208469,
+          "macro_f1": 0.976484639883543,
+          "p95_ms_post_training_mode_gpuhub_remeasure": 0.09043275,
+          "p95_ms_dragonrange_training_wave": 0.19085,
+          "checkpoint_bytes": 208713,
+          "checkpoint_sha256": [
+            "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75",
+            "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad"
+          ]
+        },
+        "training_wave_accuracy_bytes_checks": {
+          "mean_accuracy": 0.9763843648208469,
+          "accuracy_threshold_min_inclusive": 0.9640553745928339,
+          "accuracy_passed": true,
+          "mean_macro_f1": 0.976484639883543,
+          "macro_f1_threshold_min_inclusive": 0.9647768642388198,
+          "macro_f1_passed": true,
+          "checkpoint_bytes_each": [
+            208713,
+            208713
+          ],
+          "checkpoint_bytes_max_exclusive": 308361,
+          "bytes_passed": true,
+          "accuracy_bytes_conditions_passed": true,
+          "per_head_recorded": {
+            "compact64_seed345": {
+              "accuracy": 0.9755700325732899,
+              "macro_f1": 0.9756626627007796,
+              "checkpoint_bytes": 208713,
+              "checkpoint_sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad"
+            },
+            "compact64_seed346": {
+              "accuracy": 0.9771986970684039,
+              "macro_f1": 0.9773066170663064,
+              "checkpoint_bytes": 208713,
+              "checkpoint_sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75"
+            }
+          }
+        },
+        "same_hardware_latency_check": {
+          "mean_p95_ms_post_training_mode": 0.09043275,
+          "same_run_compact96_mean_p95_ms": 0.0953846,
+          "threshold_le_ms": 0.10015383,
+          "ratio_vs_same_run_compact96": 0.9480854351750703,
+          "delta_vs_same_run_compact96_ms": -0.004951849999999994,
+          "passed": true,
+          "hardware_matched_latency_criterion_passed": true,
+          "vs_published_compact96": {
+            "published_mean_p95_ms": 0.1381125,
+            "threshold_le_ms": 0.145018125,
+            "ratio": 0.6547759978278578,
+            "delta_ms": -0.04767974999999999,
+            "passed_secondary_reference_only": true
+          },
+          "by_node": {
+            "gpuhub-a": {
+              "variant_mean_p95_ms": 0.089432,
+              "compact96_same_node_mean_p95_ms": 0.09485579999999999,
+              "ratio_vs_same_node_compact96": 0.9428205760744204,
+              "passed_vs_same_node_1.05x": true
+            },
+            "gpuhub-b": {
+              "variant_mean_p95_ms": 0.0914335,
+              "compact96_same_node_mean_p95_ms": 0.09591340000000001,
+              "ratio_vs_same_node_compact96": 0.953292240708806,
+              "passed_vs_same_node_1.05x": true
+            }
+          },
+          "bootstrap_95ci_over_rounds_ms": [
+            0.07359693125000003,
+            0.11436875375
+          ]
+        },
+        "hardware_matched_latency_criterion_passed": true,
+        "decision": {
+          "status": "compact_footprint_advisory_candidate",
+          "same_hardware_latency_condition": "hardware_matched_latency_criterion_passed",
+          "all_predeclared_conditions_passed": true,
+          "training_wave_accuracy_bytes_conditions_passed": true,
+          "dragonrange_training_wave_status_reference": "diagnostic (training wave dragonrange p95 exceeded published-baseline 1.05x threshold; superseded only for same-hardware latency evidence, training-wave data retained)",
+          "scope": "advisory suggestion only; evaluation-only; no checkpoint/manifest/GitHub changes; not a production default"
+        },
+        "delta_vs_same_run_compact96": {
+          "p95_ms": -0.004951849999999994,
+          "p95_ratio": 0.9480854351750703
+        },
+        "delta_vs_published_compact96": {
+          "p95_ms": -0.04767974999999999,
+          "p95_ratio": 0.6547759978278578
+        },
+        "delta_vs_dragonrange_training_wave": {
+          "p95_ms": -0.10041724999999999,
+          "p95_ratio": 0.4738420225307834
+        }
+      },
+      "compact48": {
+        "hidden_units": 48,
+        "mean": {
+          "accuracy": 0.9755700325732899,
+          "macro_f1": 0.9758659456107058,
+          "p95_ms_post_training_mode_gpuhub_remeasure": 0.0798112,
+          "p95_ms_dragonrange_training_wave": 0.19075,
+          "checkpoint_bytes": 158857,
+          "checkpoint_sha256": [
+            "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
+            "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a"
+          ]
+        },
+        "training_wave_accuracy_bytes_checks": {
+          "mean_accuracy": 0.9755700325732899,
+          "accuracy_threshold_min_inclusive": 0.9640553745928339,
+          "accuracy_passed": true,
+          "mean_macro_f1": 0.9758659456107058,
+          "macro_f1_threshold_min_inclusive": 0.9647768642388198,
+          "macro_f1_passed": true,
+          "checkpoint_bytes_each": [
+            158857,
+            158857
+          ],
+          "checkpoint_bytes_max_exclusive": 308361,
+          "bytes_passed": true,
+          "accuracy_bytes_conditions_passed": true,
+          "per_head_recorded": {
+            "compact48_seed345": {
+              "accuracy": 0.9771986970684039,
+              "macro_f1": 0.9775111459792706,
+              "checkpoint_bytes": 158857,
+              "checkpoint_sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed"
+            },
+            "compact48_seed346": {
+              "accuracy": 0.9739413680781759,
+              "macro_f1": 0.9742207452421411,
+              "checkpoint_bytes": 158857,
+              "checkpoint_sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a"
+            }
+          }
+        },
+        "same_hardware_latency_check": {
+          "mean_p95_ms_post_training_mode": 0.0798112,
+          "same_run_compact96_mean_p95_ms": 0.0953846,
+          "threshold_le_ms": 0.10015383,
+          "ratio_vs_same_run_compact96": 0.8367304575371706,
+          "delta_vs_same_run_compact96_ms": -0.015573400000000001,
+          "passed": true,
+          "hardware_matched_latency_criterion_passed": true,
+          "vs_published_compact96": {
+            "published_mean_p95_ms": 0.1381125,
+            "threshold_le_ms": 0.145018125,
+            "ratio": 0.5778709385464748,
+            "delta_ms": -0.0583013,
+            "passed_secondary_reference_only": true
+          },
+          "by_node": {
+            "gpuhub-a": {
+              "variant_mean_p95_ms": 0.0784009,
+              "compact96_same_node_mean_p95_ms": 0.09485579999999999,
+              "ratio_vs_same_node_compact96": 0.8265272128852427,
+              "passed_vs_same_node_1.05x": true
+            },
+            "gpuhub-b": {
+              "variant_mean_p95_ms": 0.0812215,
+              "compact96_same_node_mean_p95_ms": 0.09591340000000001,
+              "ratio_vs_same_node_compact96": 0.846821194952947,
+              "passed_vs_same_node_1.05x": true
+            }
+          },
+          "bootstrap_95ci_over_rounds_ms": [
+            0.07205763374999999,
+            0.09116367875
+          ]
+        },
+        "hardware_matched_latency_criterion_passed": true,
+        "decision": {
+          "status": "compact_footprint_advisory_candidate",
+          "same_hardware_latency_condition": "hardware_matched_latency_criterion_passed",
+          "all_predeclared_conditions_passed": true,
+          "training_wave_accuracy_bytes_conditions_passed": true,
+          "dragonrange_training_wave_status_reference": "diagnostic (training wave dragonrange p95 exceeded published-baseline 1.05x threshold; superseded only for same-hardware latency evidence, training-wave data retained)",
+          "scope": "advisory suggestion only; evaluation-only; no checkpoint/manifest/GitHub changes; not a production default"
+        },
+        "delta_vs_same_run_compact96": {
+          "p95_ms": -0.015573400000000001,
+          "p95_ratio": 0.8367304575371706
+        },
+        "delta_vs_published_compact96": {
+          "p95_ms": -0.0583013,
+          "p95_ratio": 0.5778709385464748
+        },
+        "delta_vs_dragonrange_training_wave": {
+          "p95_ms": -0.1109388,
+          "p95_ratio": 0.4184073394495413
+        }
+      }
+    },
+    "dragonrange_training_wave_comparison": {
+      "note": "Dragonrange (RTX 4060 Laptop 8GB) per-head p95 values are from the training-wave result.json files (SHA-verified) and are cross-hardware; they are not used in the primary criterion.",
+      "reference_device_environment": {
+        "cuda_available": true,
+        "cuda_version": "12.6",
+        "disk_free_gib": 37.31,
+        "gpu_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+        "gpu_vram_gib": 8.0,
+        "pyarrow": "25.0.1",
+        "python": "3.14.4",
+        "torch": "2.14.0.dev20260613+cu126",
+        "transformers": "5.12.1"
+      },
+      "variants": {
+        "compact64": {
+          "dragonrange_mean_p95_ms": 0.19085,
+          "dragonrange_per_head_p95_ms": {
+            "compact64_seed345": 0.1467,
+            "compact64_seed346": 0.235
+          },
+          "gpuhub_remeasure_mean_p95_ms": 0.09043275,
+          "delta_gpuhub_minus_dragonrange_ms": -0.10041724999999999,
+          "ratio_gpuhub_over_dragonrange": 0.4738420225307834
+        },
+        "compact48": {
+          "dragonrange_mean_p95_ms": 0.19075,
+          "dragonrange_per_head_p95_ms": {
+            "compact48_seed345": 0.2069,
+            "compact48_seed346": 0.1746
+          },
+          "gpuhub_remeasure_mean_p95_ms": 0.0798112,
+          "delta_gpuhub_minus_dragonrange_ms": -0.1109388,
+          "ratio_gpuhub_over_dragonrange": 0.4184073394495413
+        }
+      },
+      "compact96_gpuhub_published_reference_p95_ms": 0.1381125,
+      "dragonrange_cleared_vs_published_threshold": {
+        "compact64": false,
+        "compact48": false
+      }
+    },
+    "hardware": {
+      "gpuhub-a": {
+        "environment": {
+          "python": "3.12.3",
+          "platform_system": "Linux",
+          "platform_release": "5.15.0-156-generic",
+          "torch": "2.7.1+cu126",
+          "torch_cuda_build": "12.6",
+          "cuda_available": true,
+          "cuda_device_count": 1,
+          "transformers": "4.48.3",
+          "pyarrow": "27.0.0",
+          "numpy": "2.6.0",
+          "cpu_count": 32,
+          "torch_num_threads": 8,
+          "torch_num_interop_threads": 33,
+          "env": {
+            "CUDA_VISIBLE_DEVICES": "0",
+            "OMP_NUM_THREADS": "8",
+            "MKL_NUM_THREADS": "8",
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1"
+          },
+          "cuda_device_name": "NVIDIA GeForce RTX 4090 D",
+          "cuda_device_capability": "8.9",
+          "cuda_device_total_memory_bytes": 25252724736,
+          "cuda_device_total_memory_gib": 23.518,
+          "cuda_device_multi_processor_count": 114
+        },
+        "gpu_telemetry": {
+          "before_feature_extraction": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.84",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "0 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "44",
+            "clock_sm_current": "2655 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "240.79 W",
+            "power_limit": "425.00 W"
+          },
+          "before_primary_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.84",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "0 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "44",
+            "clock_sm_current": "2655 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "240.79 W",
+            "power_limit": "425.00 W"
+          },
+          "after_primary_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.84",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "9 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "43",
+            "clock_sm_current": "2520 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "67.62 W",
+            "power_limit": "425.00 W"
+          },
+          "after_secondary_eval_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.84",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "18 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "43",
+            "clock_sm_current": "2520 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "67.62 W",
+            "power_limit": "425.00 W"
+          }
+        },
+        "model_files": {
+          "config.json": {
+            "expected_sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+            "actual_sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+            "bytes": 1967,
+            "matches": true
+          },
+          "model.safetensors": {
+            "expected_sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+            "actual_sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+            "bytes": 966995080,
+            "matches": true
+          },
+          "preprocessor_config.json": {
+            "expected_sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+            "actual_sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+            "bytes": 184990,
+            "matches": true
+          }
+        },
+        "validation_features": {
+          "rows": 614,
+          "label_counts": {
+            "0": 63,
+            "1": 71,
+            "2": 61,
+            "3": 60,
+            "4": 62,
+            "5": 58,
+            "6": 56,
+            "7": 64,
+            "8": 55,
+            "9": 64
+          },
+          "shape": [
+            614,
+            768
+          ],
+          "dtype": "torch.float32",
+          "feature_batch": 16,
+          "feature_sha256": "b7545adcefb46b1cad8164f2f60c1a336691cb92939f3d2a2bdea10f78bc1679",
+          "probe_shape": [
+            1,
+            768
+          ],
+          "probe_sha256": "ce9e712d69c5320ce90fcdc3443c1ef41f574a74c7716576667cf967da60488d",
+          "training_wave_reference_validation_feature_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+          "primary_matches_training_wave_reference_validation_feature_sha256": false,
+          "compare_batch": {
+            "batch": 8,
+            "shape": [
+              614,
+              768
+            ],
+            "dtype": "torch.float32",
+            "feature_sha256": "8aa1c1be820e800a62bf78f061811d34ec81dccec56e6fbfa3051d43de0c1c4d",
+            "probe_sha256": "793faeadbdaa9db296cdd61442f1e02bd9eaddfaa7934b40b02e1c537adbac84",
+            "matches_training_wave_reference_validation_feature_sha256": false,
+            "identical_to_primary_features": false
+          },
+          "validation_parquet_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+          "feature_extraction_seconds": 9.41039307974279
+        },
+        "stage_seconds": {
+          "checkpoint_load_seconds": 0.021877719089388847,
+          "feature_extraction_seconds": 22.01200805976987,
+          "heads_to_device_seconds": 0.0063824281096458435,
+          "accuracy_recompute_seconds": 0.26059354841709137,
+          "latency_post_training_mode_seconds": 0.7467423621565104,
+          "latency_eval_mode_seconds": 0.42972330562770367,
+          "total_seconds": 25.87032493762672
+        },
+        "node_result_relative_path": "gpuhub-a/node_result.json"
+      },
+      "gpuhub-b": {
+        "environment": {
+          "python": "3.12.3",
+          "platform_system": "Linux",
+          "platform_release": "5.15.0-186-generic",
+          "torch": "2.7.1+cu126",
+          "torch_cuda_build": "12.6",
+          "cuda_available": true,
+          "cuda_device_count": 1,
+          "transformers": "4.48.3",
+          "pyarrow": "27.0.0",
+          "numpy": "2.6.0",
+          "cpu_count": 32,
+          "torch_num_threads": 8,
+          "torch_num_interop_threads": 32,
+          "env": {
+            "CUDA_VISIBLE_DEVICES": "0",
+            "OMP_NUM_THREADS": "8",
+            "MKL_NUM_THREADS": "8",
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1"
+          },
+          "cuda_device_name": "NVIDIA GeForce RTX 4090 D",
+          "cuda_device_capability": "8.9",
+          "cuda_device_total_memory_bytes": 25252724736,
+          "cuda_device_total_memory_gib": 23.518,
+          "cuda_device_multi_processor_count": 114
+        },
+        "gpu_telemetry": {
+          "before_feature_extraction": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.91.07",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "0 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "47",
+            "clock_sm_current": "2625 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "391.77 W",
+            "power_limit": "425.00 W"
+          },
+          "before_primary_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.91.07",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "0 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "47",
+            "clock_sm_current": "2625 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "391.77 W",
+            "power_limit": "425.00 W"
+          },
+          "after_primary_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.91.07",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "12 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "46",
+            "clock_sm_current": "2625 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "391.77 W",
+            "power_limit": "425.00 W"
+          },
+          "after_secondary_eval_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.91.07",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "6 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "46",
+            "clock_sm_current": "2520 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "391.77 W",
+            "power_limit": "425.00 W"
+          }
+        },
+        "model_files": {
+          "config.json": {
+            "expected_sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+            "actual_sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+            "bytes": 1967,
+            "matches": true
+          },
+          "model.safetensors": {
+            "expected_sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+            "actual_sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+            "bytes": 966995080,
+            "matches": true
+          },
+          "preprocessor_config.json": {
+            "expected_sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+            "actual_sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+            "bytes": 184990,
+            "matches": true
+          }
+        },
+        "validation_features": {
+          "rows": 614,
+          "label_counts": {
+            "0": 63,
+            "1": 71,
+            "2": 61,
+            "3": 60,
+            "4": 62,
+            "5": 58,
+            "6": 56,
+            "7": 64,
+            "8": 55,
+            "9": 64
+          },
+          "shape": [
+            614,
+            768
+          ],
+          "dtype": "torch.float32",
+          "feature_batch": 16,
+          "feature_sha256": "b7545adcefb46b1cad8164f2f60c1a336691cb92939f3d2a2bdea10f78bc1679",
+          "probe_shape": [
+            1,
+            768
+          ],
+          "probe_sha256": "ce9e712d69c5320ce90fcdc3443c1ef41f574a74c7716576667cf967da60488d",
+          "training_wave_reference_validation_feature_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+          "primary_matches_training_wave_reference_validation_feature_sha256": false,
+          "compare_batch": {
+            "batch": 8,
+            "shape": [
+              614,
+              768
+            ],
+            "dtype": "torch.float32",
+            "feature_sha256": "8aa1c1be820e800a62bf78f061811d34ec81dccec56e6fbfa3051d43de0c1c4d",
+            "probe_sha256": "793faeadbdaa9db296cdd61442f1e02bd9eaddfaa7934b40b02e1c537adbac84",
+            "matches_training_wave_reference_validation_feature_sha256": false,
+            "identical_to_primary_features": false
+          },
+          "validation_parquet_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+          "feature_extraction_seconds": 9.641336010070518
+        },
+        "stage_seconds": {
+          "checkpoint_load_seconds": 0.04304091795347631,
+          "feature_extraction_seconds": 22.509020255878568,
+          "heads_to_device_seconds": 0.006331962067633867,
+          "accuracy_recompute_seconds": 0.15581949497573078,
+          "latency_post_training_mode_seconds": 0.6194523382000625,
+          "latency_eval_mode_seconds": 0.4293099388014525,
+          "total_seconds": 25.90641786903143
+        },
+        "node_result_relative_path": "gpuhub-b/node_result.json"
+      },
+      "cross_node_comparison": {
+        "same_gpu_name": true,
+        "gpu_name": "NVIDIA GeForce RTX 4090 D",
+        "vram_gib_each": [
+          23.518,
+          23.518
+        ],
+        "driver_versions": {
+          "gpuhub-a": "595.84",
+          "gpuhub-b": "595.91.07"
+        },
+        "torch_versions": {
+          "gpuhub-a": "2.7.1+cu126",
+          "gpuhub-b": "2.7.1+cu126"
+        },
+        "cuda_builds": {
+          "gpuhub-a": "12.6",
+          "gpuhub-b": "12.6"
+        },
+        "transformers_versions": {
+          "gpuhub-a": "4.48.3",
+          "gpuhub-b": "4.48.3"
+        },
+        "eventual_differences_note": "Both nodes are the same GPU model family; small driver/torch/environment differences and dynamic clocks are recorded rather than tuned away."
+      }
+    },
+    "noise": {
+      "rounds_per_head_per_node": 5,
+      "warmup_calls_per_round": 20,
+      "timed_repeats_per_round": 200,
+      "round_p95_cv_by_head": {
+        "compact96_gpuhub_a": {
+          "gpuhub-a": 0.7275443621531086,
+          "gpuhub-b": 0.5858392394934889
+        },
+        "compact64_seed345": {
+          "gpuhub-a": 0.6993893833668501,
+          "gpuhub-b": 0.6415035548299258
+        },
+        "compact48_seed345": {
+          "gpuhub-a": 0.374552239305862,
+          "gpuhub-b": 0.39206916468618347
+        },
+        "compact96_gpuhub_b": {
+          "gpuhub-a": 0.2201195279639054,
+          "gpuhub-b": 0.1978931255699148
+        },
+        "compact64_seed346": {
+          "gpuhub-a": 0.13816108044756895,
+          "gpuhub-b": 0.1154784750903468
+        },
+        "compact48_seed346": {
+          "gpuhub-a": 0.018457847897484746,
+          "gpuhub-b": 0.03132779299438106
+        }
+      },
+      "max_round_p95_cv_over_heads_nodes": 0.7275443621531086,
+      "median_round_p95_cv_over_heads_nodes": 0.2973358836348837,
+      "node_to_node_ratio_b_over_a_by_head": {
+        "compact96_gpuhub_a": 0.9651368838750484,
+        "compact64_seed345": 1.0277188267278037,
+        "compact48_seed345": 1.0393889411582526,
+        "compact96_gpuhub_b": 1.072575860889087,
+        "compact64_seed346": 1.015083994029914,
+        "compact48_seed346": 1.0319118608823974
+      },
+      "compact96_remeasured_vs_published": {
+        "published_mean_p95_ms": 0.1381125,
+        "published_per_node": {
+          "gpuhub-a": 0.160412,
+          "gpuhub-b": 0.115813
+        },
+        "remeasured_mean_p95_ms": 0.0953846,
+        "remeasured_per_head_cross_node_mean": {
+          "compact96_gpuhub_a": 0.10657349999999999,
+          "compact96_gpuhub_b": 0.0841957
+        },
+        "remeasured_per_head_per_node": {
+          "compact96_gpuhub_a": {
+            "gpuhub-a": 0.10846419999999998,
+            "gpuhub-b": 0.1046828
+          },
+          "compact96_gpuhub_b": {
+            "gpuhub-a": 0.0812474,
+            "gpuhub-b": 0.087144
+          }
+        },
+        "delta_mean_ms": -0.0427279,
+        "ratio_mean": 0.6906297402479863,
+        "per_head_on_published_node": {
+          "compact96_gpuhub_a_on_gpuhub-a": {
+            "published_p95_ms": 0.160412,
+            "remeasured_p95_ms": 0.10846419999999998,
+            "delta_ms": -0.051947800000000016
+          },
+          "compact96_gpuhub_b_on_gpuhub-b": {
+            "published_p95_ms": 0.115813,
+            "remeasured_p95_ms": 0.087144,
+            "delta_ms": -0.028669
+          }
+        }
+      },
+      "per_round_global_mean_p95_ms": [
+        0.1489065,
+        0.07413541666666666,
+        0.073112,
+        0.07289391666666667,
+        0.07366641666666666
+      ],
+      "first_round_vs_all_round_architecture_means_ms": {
+        "compact96": {
+          "first_round_mean_p95_ms": 0.17374625,
+          "all_rounds_mean_p95_ms": 0.0953846,
+          "eval_mode_mean_p95_ms_diagnostic": 0.091903
+        },
+        "compact64": {
+          "first_round_mean_p95_ms": 0.16174475,
+          "all_rounds_mean_p95_ms": 0.09043275,
+          "eval_mode_mean_p95_ms_diagnostic": 0.06565515
+        },
+        "compact48": {
+          "first_round_mean_p95_ms": 0.11122850000000001,
+          "all_rounds_mean_p95_ms": 0.0798112,
+          "eval_mode_mean_p95_ms_diagnostic": 0.06437625
+        }
+      },
+      "gpu_state_note": "Evaluation-only runs have no preceding training (only a short feature-extraction/accuracy-recompute stage before latency), whereas the original compact96 p95 was measured immediately after training on GPUHub. Dynamic clocks/pstate are recorded before and after primary latency in hardware.gpu_telemetry. Round 1 is notably slower than rounds 2-5 for several heads (see per-round p95 and per_round_global_mean_p95_ms); all 5 rounds are retained by predeclared policy. The primary baseline is same-run compact96 mean p95 measured in the same process/rounds; published p95 is reported for reference only.",
+      "order_note": "All six heads were measured in one fixed interleaved round-robin order per node, 5 rounds per head; every round, seed and node is retained (no selection/exclusion)."
+    },
+    "ci": {
+      "confidence_intervals": {
+        "method": "deterministic nonparametric bootstrap, 2000 resamples, seed 20270102, percentile 95% CI; descriptive only",
+        "per_head_per_node": {
+          "compact96_gpuhub_a": {
+            "gpuhub-a": {
+              "round_p95_mean_95ci_ms": [
+                0.0730804,
+                0.17906879999999997
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.2321,
+                0.234016
+              ],
+              "round_p95_ms": [
+                0.249627,
+                0.07295,
+                0.073192,
+                0.073271,
+                0.073281
+              ]
+            },
+            "gpuhub-b": {
+              "round_p95_mean_95ci_ms": [
+                0.07617260000000001,
+                0.15962579999999998
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.156205,
+                0.160587
+              ],
+              "round_p95_ms": [
+                0.214349,
+                0.077478,
+                0.079282,
+                0.074701,
+                0.077604
+              ]
+            }
+          },
+          "compact64_seed345": {
+            "gpuhub-a": {
+              "round_p95_mean_95ci_ms": [
+                0.070868,
+                0.16790159999999998
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.224191,
+                0.226287
+              ],
+              "round_p95_ms": [
+                0.23251,
+                0.071198,
+                0.07075,
+                0.070862,
+                0.071116
+              ]
+            },
+            "gpuhub-b": {
+              "round_p95_mean_95ci_ms": [
+                0.072877,
+                0.16615482999999978
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.219205,
+                0.223717
+              ],
+              "round_p95_ms": [
+                0.227658,
+                0.08408,
+                0.072686,
+                0.07254,
+                0.073787
+              ]
+            }
+          },
+          "compact48_seed345": {
+            "gpuhub-a": {
+              "round_p95_mean_95ci_ms": [
+                0.0709234,
+                0.11380374500000003
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.139541,
+                0.14069
+              ],
+              "round_p95_ms": [
+                0.142356,
+                0.070865,
+                0.07104,
+                0.071011,
+                0.070939
+              ]
+            },
+            "gpuhub-b": {
+              "round_p95_mean_95ci_ms": [
+                0.072848,
+                0.11963512500000002
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.130015,
+                0.148779
+              ],
+              "round_p95_ms": [
+                0.150736,
+                0.073455,
+                0.07294,
+                0.072504,
+                0.073364
+              ]
+            }
+          },
+          "compact96_gpuhub_b": {
+            "gpuhub-a": {
+              "round_p95_mean_95ci_ms": [
+                0.0731266,
+                0.097252
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.110212,
+                0.111249
+              ],
+              "round_p95_ms": [
+                0.113238,
+                0.073154,
+                0.073392,
+                0.073013,
+                0.07344
+              ]
+            },
+            "gpuhub-b": {
+              "round_p95_mean_95ci_ms": [
+                0.0782058,
+                0.1026298
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.104963,
+                0.107477
+              ],
+              "round_p95_ms": [
+                0.117771,
+                0.077882,
+                0.077465,
+                0.079918,
+                0.082684
+              ]
+            }
+          },
+          "compact64_seed346": {
+            "gpuhub-a": {
+              "round_p95_mean_95ci_ms": [
+                0.0707748,
+                0.08490768999999998
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.092749,
+                0.093318
+              ],
+              "round_p95_ms": [
+                0.094252,
+                0.071096,
+                0.070889,
+                0.07058,
+                0.071067
+              ]
+            },
+            "gpuhub-b": {
+              "round_p95_mean_95ci_ms": [
+                0.072606,
+                0.084631345
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.088406,
+                0.091432
+              ],
+              "round_p95_ms": [
+                0.092559,
+                0.073065,
+                0.072726,
+                0.072413,
+                0.072821
+              ]
+            }
+          },
+          "compact48_seed346": {
+            "gpuhub-a": {
+              "round_p95_mean_95ci_ms": [
+                0.07090574,
+                0.0727502
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.072623,
+                0.073407
+              ],
+              "round_p95_ms": [
+                0.073914,
+                0.070984,
+                0.070789,
+                0.071086,
+                0.071025
+              ]
+            },
+            "gpuhub-b": {
+              "round_p95_mean_95ci_ms": [
+                0.0725732,
+                0.0758842
+              ],
+              "pooled_timed_sample_p95_95ci_ms": [
+                0.073225,
+                0.074341
+              ],
+              "round_p95_ms": [
+                0.077908,
+                0.073418,
+                0.072193,
+                0.072828,
+                0.072869
+              ]
+            }
+          }
+        },
+        "per_architecture_mean_p95_95ci_ms_over_rounds": {
+          "compact96": [
+            0.07776378875,
+            0.11970474875
+          ],
+          "compact64": [
+            0.07359693125000003,
+            0.11436875375
+          ],
+          "compact48": [
+            0.07205763374999999,
+            0.09116367875
+          ]
+        }
+      },
+      "github_actions": {
+        "publication_attempted": false,
+        "ci_triggered": false,
+        "note": "Evaluation-only wave; GitHub publishing and GitHub Actions CI were intentionally not touched."
+      },
+      "local_validation": {
+        "python_syntax_checked": true,
+        "dry_run_passed": true,
+        "sha256_checks_passed": true,
+        "evidence_privacy_scan_passed": true,
+        "queue_leases_zero_before_and_after": true
+      }
+    },
+    "queue": {
+      "owner": "codex-speech-latency-20270102",
+      "group": "model-training",
+      "store": "local resource-queue QueueStore (queue_store_impl.py)",
+      "leases_before_run": 0,
+      "queue_before_run": {
+        "plan_revision": 1694,
+        "digest": "37c892e24d58b94d2ece4827b7aeba340788bf1e8573c456fd18988580cb6a32",
+        "leases": 0,
+        "resources": {
+          "gpuhub-a": {
+            "state": "ready",
+            "probe_at_us": 1798902000620559,
+            "capacity": {
+              "cpu_threads": 32,
+              "gpu_count": 2,
+              "gpu_vram_gib": 46,
+              "ram_gib": 119,
+              "subscription_concurrency": 0
+            }
+          },
+          "gpuhub-b": {
+            "state": "ready",
+            "probe_at_us": 1798902000620559,
+            "capacity": {
+              "cpu_threads": 32,
+              "gpu_count": 2,
+              "gpu_vram_gib": 46,
+              "ram_gib": 119,
+              "subscription_concurrency": 0
+            }
+          }
+        },
+        "slots": {
+          "speech-commands-small-gpuhub-a-20270101": {
+            "state": "done",
+            "resource": "gpuhub-a",
+            "priority": 38,
+            "purpose": "Speech Commands Whisper-small frozen-feature head comparison"
+          },
+          "speech-commands-small-gpuhub-b-20270101": {
+            "state": "done",
+            "resource": "gpuhub-b",
+            "priority": 38,
+            "purpose": "Speech Commands Whisper-small frozen-feature head comparison"
+          }
+        },
+        "snapshot_source": "reconstructed from QueueStore audit rows preceding the first owner requeue/claim (aggregate-only rebuild)"
+      },
+      "reused_slots": {
+        "speech-commands-small-gpuhub-a-20270101": {
+          "resource": "gpuhub-a",
+          "reused_terminal_slot": true,
+          "state_before": "done",
+          "state_after": "done",
+          "lease_epoch": 3,
+          "queue_outcome": "done"
+        },
+        "speech-commands-small-gpuhub-b-20270101": {
+          "resource": "gpuhub-b",
+          "reused_terminal_slot": true,
+          "state_before": "done",
+          "state_after": "done",
+          "lease_epoch": 3,
+          "queue_outcome": "done"
+        }
+      },
+      "queue_after_release": {
+        "plan_revision": 1700,
+        "digest": "bd0009c9ae8975f746479907f22e16af25110b05a1cdd12b2e703bb857b3cd00",
+        "leases": 0,
+        "slots": {
+          "speech-commands-small-gpuhub-a-20270101": "done",
+          "speech-commands-small-gpuhub-b-20270101": "done"
+        }
+      },
+      "leases_after_run": 0,
+      "all_reused_slots_done_after": true,
+      "remote_probe_note": "GPUHub a/b readiness was confirmed by provider_probe before claiming; probe timestamps and states are captured in queue_before_run.resources."
+    },
+    "remote_temp_cleanup": {
+      "work_root_label": "wave-scoped ephemeral remote directory",
+      "per_node_subdirs_removed": {
+        "gpuhub-a": true,
+        "gpuhub-b": true
+      },
+      "final_base_removed": {
+        "gpuhub-a": true,
+        "gpuhub-b": true
+      },
+      "residual_eval_process_count": {
+        "gpuhub-a": 0,
+        "gpuhub-b": 0
+      },
+      "all_remote_cleanup_verified": true
+    },
+    "source_authorities": {
+      "compact96_wave_evidence": {
+        "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.json",
+        "sha256": "a82ba807ccc344db62e25024514256e0b268c9e762f92b493f869112f63d78ea"
+      },
+      "compact96_per_run_result_json": {
+        "compact96_gpuhub_a": {
+          "relative_path": "artifacts/speech-commands-compact96-gpuhub-a-20270101/result.json",
+          "sha256": "4a28ee3819ccb560124b1855607d87ca8fb9ceb27e97575090f898067ebc1937"
+        },
+        "compact96_gpuhub_b": {
+          "relative_path": "artifacts/speech-commands-compact96-gpuhub-b-20270101/result.json",
+          "sha256": "d2c558991e3d3594da72160af513d0db81558b98bba632595ba0a94a4a9434a6"
+        }
+      },
+      "compact64_48_training_wave_aggregate": {
+        "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/aggregate.json",
+        "sha256": "93f36e435fce30ea05c805a78e143bf84bcf1d08d3ad529aa2ae7f7b80ce5b62"
+      },
+      "compact64_48_per_run_result_json": {
+        "compact64_seed345": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.json",
+          "sha256": "33e8a73d2818308c99559f41e2d44b52c0716e2e92b590b63ccc17f011a44783"
+        },
+        "compact64_seed346": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.json",
+          "sha256": "e1a0a2160c6427641f6c5fb94bca22ad70ad53d179d83323f0ddd06f155934a1"
+        },
+        "compact48_seed345": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.json",
+          "sha256": "e891df1c14a844b33604fe763b1495cfb731b373acc27453757b980a4ba12a8c"
+        },
+        "compact48_seed346": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.json",
+          "sha256": "39378b97d082c58f6c795a0fcdf7e2fc52e5a03e6984923a97d1d827159d7df3"
+        }
+      },
+      "checkpoints": {
+        "compact96_gpuhub_a": {
+          "relative_path": "artifacts/speech-commands-compact96-gpuhub-a-20270101/result.pt",
+          "sha256": "e1f2767de671233ca155adddbbe93bfcb4901a3d3c7bce69453c9c3858bebc8f",
+          "bytes": 308361
+        },
+        "compact96_gpuhub_b": {
+          "relative_path": "artifacts/speech-commands-compact96-gpuhub-b-20270101/result.pt",
+          "sha256": "6d7173c23e1ad4d2df4a7082ecbb6df68e08dec42cf47b5ffeaf0cc4b23f5908",
+          "bytes": 308361
+        },
+        "compact64_seed345": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.pt",
+          "sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad",
+          "bytes": 208713
+        },
+        "compact64_seed346": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.pt",
+          "sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75",
+          "bytes": 208713
+        },
+        "compact48_seed345": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.pt",
+          "sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
+          "bytes": 158857
+        },
+        "compact48_seed346": {
+          "relative_path": "artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.pt",
+          "sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a",
+          "bytes": 158857
+        }
+      },
+      "main_manifest_snapshot": {
+        "verified": true,
+        "snapshot_commit": "b2d663e1c9759577862b4185a8e76393034fa08b",
+        "manifest_relative_path": "research/duplex/hyperreactor/checkpoints/20270101/manifest.json",
+        "manifest_sha256": "3cd1c65231e74ea4220d71a5142ab53b3e5dea51540e74f100b1005747224d95",
+        "entries": {
+          "speech-commands-compact96-gpuhub-a-20270101.pt": {
+            "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact96-gpuhub-a-20270101.pt",
+            "bytes": 308361,
+            "sha256": "e1f2767de671233ca155adddbbe93bfcb4901a3d3c7bce69453c9c3858bebc8f",
+            "status": "advisory-candidate"
+          },
+          "speech-commands-compact96-gpuhub-b-20270101.pt": {
+            "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact96-gpuhub-b-20270101.pt",
+            "bytes": 308361,
+            "sha256": "6d7173c23e1ad4d2df4a7082ecbb6df68e08dec42cf47b5ffeaf0cc4b23f5908",
+            "status": "advisory-candidate"
+          }
+        }
+      },
+      "input_validation_parquet": {
+        "relative_name": "speech-trigger-validation.parquet",
+        "sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+        "bytes": 13356305,
+        "rows": 614,
+        "label_counts": {
+          "0": 63,
+          "1": 71,
+          "2": 61,
+          "3": 60,
+          "4": 62,
+          "5": 58,
+          "6": 56,
+          "7": 64,
+          "8": 55,
+          "9": 64
+        }
+      },
+      "input_model_files": {
+        "config.json": {
+          "sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+          "bytes": 1967
+        },
+        "model.safetensors": {
+          "sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+          "bytes": 966995080
+        },
+        "preprocessor_config.json": {
+          "sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+          "bytes": 184990
+        }
+      },
+      "evaluation_scripts": {
+        "remote_eval_script": {
+          "name": "speech_commands_latency_remeasure_eval.py",
+          "sha256": "120f26c0cd9303bf4a6ccd8dbe5c9ee20b3684e89996293e0a328335797db55e"
+        },
+        "runner_script": {
+          "name": "run_speech_commands_latency_remeasure_eval.py",
+          "sha256": "345d43ea01d3386e3f182ed53e0b8562d8b2ade0281683d0a9f2c4a62689bebf"
+        }
+      }
+    },
+    "limitations": [
+      "Head-only p95 after the frozen Whisper-small encoder: excludes audio capture/resampling, feature extraction, encoder inference, streaming, and end-to-end latency.",
+      "Latency probe is one precomputed validation feature row (dx[:1], float32 [1,768], batch=1) repeated on cuda:0; it does not measure throughput, concurrency, or other batch sizes.",
+      "Primary latency uses the original post-training train mode (Dropout 0.10 active; the original scripts never called .eval() before evaluation/timing). Eval-mode latency is reported as a secondary diagnostic only and does not affect the criterion.",
+      "Evaluation-only runs have no preceding training (only feature extraction and accuracy recompute before latency), unlike the original compact96 runs measured immediately after training; dynamic GPU clocks/pstate are recorded, and round-1 elevated p95 is visible in per-round results. Published compact96 p95 is compared descriptively; the primary criterion uses the same-run GPUHub compact96 mean p95 to cancel node/state/noise differences.",
+      "Two seeds per architecture and two GPUHub nodes (RTX 4090 D) provide limited statistical power; bootstrap 95% CIs are descriptive. No seed, round, or node was excluded or selected after the fact.",
+      "Both nodes are the same GPU model family but may differ slightly in driver/library versions and dynamic clocks; all six heads were measured on both nodes and architecture means pool both nodes equally.",
+      "Source Speech Commands keyword labels remain separate from HyperReactor policy labels; results are advisory footprint evidence only, not a production default and grant no execution authority.",
+      "Accuracy/macro-F1 recompute uses validation features re-extracted on GPUHub in the current environment; eval-mode values are deterministic while recorded training values are one Dropout-active post-training realization. Differences vs training result.json are reported, not hidden.",
+      "No retraining, no new checkpoints, no manifest changes, no edits to existing artifacts, and no GitHub publishing/CI were performed. Raw audio and weights remain outside the published evidence; remote temporary files were removed."
+    ],
+    "evidence_generation": {
+      "aggregate_mode": "aggregate_only_from_existing_node_results",
+      "remote_measurement_run_count": 1,
+      "both_node_returncodes": {
+        "gpuhub-a": 0,
+        "gpuhub-b": 0
+      },
+      "note": "Single evaluation-only measurement run completed on both GPUHub nodes (returncode 0) and was not re-run. The local aggregate was rebuilt from the unchanged downloaded node_result.json files after fixing two local harness bugs: a validation-feature key name in the aggregate builder and an over-broad evidence privacy pattern that matched the host label 'dragonrange'."
+    }
+  },
+  "latency_remeasure_aggregate_sha256": "feefd7a9a032e66f74c7a7f91c56220409b5f9e0d77cc41dc84653e2080e4473",
+  "predeclared_decision_rule": {
+    "scope": "per variant independently; mean over two seeds; descriptive advisory only, not a production default",
+    "compact96_declared_reference": {
+      "accuracy": 0.9690553746,
+      "macro_f1": 0.9697768642,
+      "p95_ms_head_only_after_frozen_encoder": 0.1381125,
+      "checkpoint_bytes": 308361
+    },
+    "rule": "status is compact_footprint_advisory_candidate iff mean accuracy >= compact96 mean accuracy - 0.005 AND mean macro-F1 >= compact96 mean macro-F1 - 0.005 AND mean head-only p95 <= compact96 mean head-only p95 * 1.05 AND checkpoint_bytes < 308361; otherwise diagnostic",
+    "thresholds": {
+      "mean_accuracy_min": 0.9640553746,
+      "mean_macro_f1_min": 0.9647768642,
+      "mean_head_p95_ms_max": 0.145018125,
+      "checkpoint_bytes_max_exclusive": 308361
+    }
+  },
+  "hardware_matched_latency_decision": {
+    "same_run_compact96_mean_p95_ms": 0.0953846,
+    "threshold_le_ms": 0.10015383,
+    "published_compact96_mean_p95_ms": 0.1381125,
+    "threshold_vs_published_le_ms_secondary": 0.145018125,
+    "variants": {
+      "compact64": {
+        "mean_p95_ms_post_training_mode": 0.09043275,
+        "same_run_compact96_mean_p95_ms": 0.0953846,
+        "threshold_le_ms": 0.10015383,
+        "ratio_vs_same_run_compact96": 0.9480854351750703,
+        "delta_vs_same_run_compact96_ms": -0.004951849999999994,
+        "passed": true,
+        "hardware_matched_latency_criterion_passed": true,
+        "vs_published_compact96": {
+          "published_mean_p95_ms": 0.1381125,
+          "threshold_le_ms": 0.145018125,
+          "ratio": 0.6547759978278578,
+          "delta_ms": -0.04767974999999999,
+          "passed_secondary_reference_only": true
+        },
+        "by_node": {
+          "gpuhub-a": {
+            "variant_mean_p95_ms": 0.089432,
+            "compact96_same_node_mean_p95_ms": 0.09485579999999999,
+            "ratio_vs_same_node_compact96": 0.9428205760744204,
+            "passed_vs_same_node_1.05x": true
+          },
+          "gpuhub-b": {
+            "variant_mean_p95_ms": 0.0914335,
+            "compact96_same_node_mean_p95_ms": 0.09591340000000001,
+            "ratio_vs_same_node_compact96": 0.953292240708806,
+            "passed_vs_same_node_1.05x": true
+          }
+        },
+        "bootstrap_95ci_over_rounds_ms": [
+          0.07359693125000003,
+          0.11436875375
+        ]
+      },
+      "compact48": {
+        "mean_p95_ms_post_training_mode": 0.0798112,
+        "same_run_compact96_mean_p95_ms": 0.0953846,
+        "threshold_le_ms": 0.10015383,
+        "ratio_vs_same_run_compact96": 0.8367304575371706,
+        "delta_vs_same_run_compact96_ms": -0.015573400000000001,
+        "passed": true,
+        "hardware_matched_latency_criterion_passed": true,
+        "vs_published_compact96": {
+          "published_mean_p95_ms": 0.1381125,
+          "threshold_le_ms": 0.145018125,
+          "ratio": 0.5778709385464748,
+          "delta_ms": -0.0583013,
+          "passed_secondary_reference_only": true
+        },
+        "by_node": {
+          "gpuhub-a": {
+            "variant_mean_p95_ms": 0.0784009,
+            "compact96_same_node_mean_p95_ms": 0.09485579999999999,
+            "ratio_vs_same_node_compact96": 0.8265272128852427,
+            "passed_vs_same_node_1.05x": true
+          },
+          "gpuhub-b": {
+            "variant_mean_p95_ms": 0.0812215,
+            "compact96_same_node_mean_p95_ms": 0.09591340000000001,
+            "ratio_vs_same_node_compact96": 0.846821194952947,
+            "passed_vs_same_node_1.05x": true
+          }
+        },
+        "bootstrap_95ci_over_rounds_ms": [
+          0.07205763374999999,
+          0.09116367875
+        ]
+      }
+    },
+    "all_variant_latency_conditions_evaluated_independently": true
+  },
+  "final_decision_per_variant": {
+    "compact64": {
+      "training_mean": {
+        "accuracy": 0.9763843648208469,
+        "macro_f1": 0.976484639883543,
+        "p95_ms_post_training_mode_gpuhub_remeasure": 0.09043275,
+        "p95_ms_dragonrange_training_wave": 0.19085,
+        "checkpoint_bytes": 208713,
+        "checkpoint_sha256": [
+          "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75",
+          "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad"
+        ]
+      },
+      "accuracy_bytes_checks": {
+        "mean_accuracy": 0.9763843648208469,
+        "accuracy_threshold_min_inclusive": 0.9640553745928339,
+        "accuracy_passed": true,
+        "mean_macro_f1": 0.976484639883543,
+        "macro_f1_threshold_min_inclusive": 0.9647768642388198,
+        "macro_f1_passed": true,
+        "checkpoint_bytes_each": [
+          208713,
+          208713
+        ],
+        "checkpoint_bytes_max_exclusive": 308361,
+        "bytes_passed": true,
+        "accuracy_bytes_conditions_passed": true,
+        "per_head_recorded": {
+          "compact64_seed345": {
+            "accuracy": 0.9755700325732899,
+            "macro_f1": 0.9756626627007796,
+            "checkpoint_bytes": 208713,
+            "checkpoint_sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad"
+          },
+          "compact64_seed346": {
+            "accuracy": 0.9771986970684039,
+            "macro_f1": 0.9773066170663064,
+            "checkpoint_bytes": 208713,
+            "checkpoint_sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75"
+          }
+        }
+      },
+      "same_hardware_latency_check": {
+        "mean_p95_ms_post_training_mode": 0.09043275,
+        "same_run_compact96_mean_p95_ms": 0.0953846,
+        "threshold_le_ms": 0.10015383,
+        "ratio_vs_same_run_compact96": 0.9480854351750703,
+        "delta_vs_same_run_compact96_ms": -0.004951849999999994,
+        "passed": true,
+        "hardware_matched_latency_criterion_passed": true,
+        "vs_published_compact96": {
+          "published_mean_p95_ms": 0.1381125,
+          "threshold_le_ms": 0.145018125,
+          "ratio": 0.6547759978278578,
+          "delta_ms": -0.04767974999999999,
+          "passed_secondary_reference_only": true
+        },
+        "by_node": {
+          "gpuhub-a": {
+            "variant_mean_p95_ms": 0.089432,
+            "compact96_same_node_mean_p95_ms": 0.09485579999999999,
+            "ratio_vs_same_node_compact96": 0.9428205760744204,
+            "passed_vs_same_node_1.05x": true
+          },
+          "gpuhub-b": {
+            "variant_mean_p95_ms": 0.0914335,
+            "compact96_same_node_mean_p95_ms": 0.09591340000000001,
+            "ratio_vs_same_node_compact96": 0.953292240708806,
+            "passed_vs_same_node_1.05x": true
+          }
+        },
+        "bootstrap_95ci_over_rounds_ms": [
+          0.07359693125000003,
+          0.11436875375
+        ]
+      },
+      "decision": {
+        "status": "compact_footprint_advisory_candidate",
+        "same_hardware_latency_condition": "hardware_matched_latency_criterion_passed",
+        "all_predeclared_conditions_passed": true,
+        "training_wave_accuracy_bytes_conditions_passed": true,
+        "dragonrange_training_wave_status_reference": "diagnostic (training wave dragonrange p95 exceeded published-baseline 1.05x threshold; superseded only for same-hardware latency evidence, training-wave data retained)",
+        "scope": "advisory suggestion only; evaluation-only; no checkpoint/manifest/GitHub changes; not a production default"
+      },
+      "manifest_status": "advisory-candidate"
+    },
+    "compact48": {
+      "training_mean": {
+        "accuracy": 0.9755700325732899,
+        "macro_f1": 0.9758659456107058,
+        "p95_ms_post_training_mode_gpuhub_remeasure": 0.0798112,
+        "p95_ms_dragonrange_training_wave": 0.19075,
+        "checkpoint_bytes": 158857,
+        "checkpoint_sha256": [
+          "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
+          "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a"
+        ]
+      },
+      "accuracy_bytes_checks": {
+        "mean_accuracy": 0.9755700325732899,
+        "accuracy_threshold_min_inclusive": 0.9640553745928339,
+        "accuracy_passed": true,
+        "mean_macro_f1": 0.9758659456107058,
+        "macro_f1_threshold_min_inclusive": 0.9647768642388198,
+        "macro_f1_passed": true,
+        "checkpoint_bytes_each": [
+          158857,
+          158857
+        ],
+        "checkpoint_bytes_max_exclusive": 308361,
+        "bytes_passed": true,
+        "accuracy_bytes_conditions_passed": true,
+        "per_head_recorded": {
+          "compact48_seed345": {
+            "accuracy": 0.9771986970684039,
+            "macro_f1": 0.9775111459792706,
+            "checkpoint_bytes": 158857,
+            "checkpoint_sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed"
+          },
+          "compact48_seed346": {
+            "accuracy": 0.9739413680781759,
+            "macro_f1": 0.9742207452421411,
+            "checkpoint_bytes": 158857,
+            "checkpoint_sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a"
+          }
+        }
+      },
+      "same_hardware_latency_check": {
+        "mean_p95_ms_post_training_mode": 0.0798112,
+        "same_run_compact96_mean_p95_ms": 0.0953846,
+        "threshold_le_ms": 0.10015383,
+        "ratio_vs_same_run_compact96": 0.8367304575371706,
+        "delta_vs_same_run_compact96_ms": -0.015573400000000001,
+        "passed": true,
+        "hardware_matched_latency_criterion_passed": true,
+        "vs_published_compact96": {
+          "published_mean_p95_ms": 0.1381125,
+          "threshold_le_ms": 0.145018125,
+          "ratio": 0.5778709385464748,
+          "delta_ms": -0.0583013,
+          "passed_secondary_reference_only": true
+        },
+        "by_node": {
+          "gpuhub-a": {
+            "variant_mean_p95_ms": 0.0784009,
+            "compact96_same_node_mean_p95_ms": 0.09485579999999999,
+            "ratio_vs_same_node_compact96": 0.8265272128852427,
+            "passed_vs_same_node_1.05x": true
+          },
+          "gpuhub-b": {
+            "variant_mean_p95_ms": 0.0812215,
+            "compact96_same_node_mean_p95_ms": 0.09591340000000001,
+            "ratio_vs_same_node_compact96": 0.846821194952947,
+            "passed_vs_same_node_1.05x": true
+          }
+        },
+        "bootstrap_95ci_over_rounds_ms": [
+          0.07205763374999999,
+          0.09116367875
+        ]
+      },
+      "decision": {
+        "status": "compact_footprint_advisory_candidate",
+        "same_hardware_latency_condition": "hardware_matched_latency_criterion_passed",
+        "all_predeclared_conditions_passed": true,
+        "training_wave_accuracy_bytes_conditions_passed": true,
+        "dragonrange_training_wave_status_reference": "diagnostic (training wave dragonrange p95 exceeded published-baseline 1.05x threshold; superseded only for same-hardware latency evidence, training-wave data retained)",
+        "scope": "advisory suggestion only; evaluation-only; no checkpoint/manifest/GitHub changes; not a production default"
+      },
+      "manifest_status": "advisory-candidate"
+    }
+  },
+  "dragonrange_training_wave_comparison": {
+    "note": "Dragonrange (RTX 4060 Laptop 8GB) per-head p95 values are from the training-wave result.json files (SHA-verified) and are cross-hardware; they are not used in the primary criterion.",
+    "reference_device_environment": {
+      "cuda_available": true,
+      "cuda_version": "12.6",
+      "disk_free_gib": 37.31,
+      "gpu_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "gpu_vram_gib": 8.0,
+      "pyarrow": "25.0.1",
+      "python": "3.14.4",
+      "torch": "2.14.0.dev20260613+cu126",
+      "transformers": "5.12.1"
+    },
+    "variants": {
+      "compact64": {
+        "dragonrange_mean_p95_ms": 0.19085,
+        "dragonrange_per_head_p95_ms": {
+          "compact64_seed345": 0.1467,
+          "compact64_seed346": 0.235
+        },
+        "gpuhub_remeasure_mean_p95_ms": 0.09043275,
+        "delta_gpuhub_minus_dragonrange_ms": -0.10041724999999999,
+        "ratio_gpuhub_over_dragonrange": 0.4738420225307834
+      },
+      "compact48": {
+        "dragonrange_mean_p95_ms": 0.19075,
+        "dragonrange_per_head_p95_ms": {
+          "compact48_seed345": 0.2069,
+          "compact48_seed346": 0.1746
+        },
+        "gpuhub_remeasure_mean_p95_ms": 0.0798112,
+        "delta_gpuhub_minus_dragonrange_ms": -0.1109388,
+        "ratio_gpuhub_over_dragonrange": 0.4184073394495413
+      }
+    },
+    "compact96_gpuhub_published_reference_p95_ms": 0.1381125,
+    "dragonrange_cleared_vs_published_threshold": {
+      "compact64": false,
+      "compact48": false
+    }
+  },
+  "hardware": {
+    "training": "dragonrange RTX4060 Laptop 8GB (fallback during GPUHub outage)",
+    "latency_remeasurement": "GPUHub a/b RTX4090D 24GB (same hardware family as compact96 publication)",
+    "gpuhub_environment": {
+      "gpuhub-a": {
+        "environment": {
+          "python": "3.12.3",
+          "platform_system": "Linux",
+          "platform_release": "5.15.0-156-generic",
+          "torch": "2.7.1+cu126",
+          "torch_cuda_build": "12.6",
+          "cuda_available": true,
+          "cuda_device_count": 1,
+          "transformers": "4.48.3",
+          "pyarrow": "27.0.0",
+          "numpy": "2.6.0",
+          "cpu_count": 32,
+          "torch_num_threads": 8,
+          "torch_num_interop_threads": 33,
+          "env": {
+            "CUDA_VISIBLE_DEVICES": "0",
+            "OMP_NUM_THREADS": "8",
+            "MKL_NUM_THREADS": "8",
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1"
+          },
+          "cuda_device_name": "NVIDIA GeForce RTX 4090 D",
+          "cuda_device_capability": "8.9",
+          "cuda_device_total_memory_bytes": 25252724736,
+          "cuda_device_total_memory_gib": 23.518,
+          "cuda_device_multi_processor_count": 114
+        },
+        "gpu_telemetry": {
+          "before_feature_extraction": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.84",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "0 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "44",
+            "clock_sm_current": "2655 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "240.79 W",
+            "power_limit": "425.00 W"
+          },
+          "before_primary_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.84",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "0 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "44",
+            "clock_sm_current": "2655 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "240.79 W",
+            "power_limit": "425.00 W"
+          },
+          "after_primary_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.84",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "9 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "43",
+            "clock_sm_current": "2520 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "67.62 W",
+            "power_limit": "425.00 W"
+          },
+          "after_secondary_eval_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.84",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "18 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "43",
+            "clock_sm_current": "2520 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "67.62 W",
+            "power_limit": "425.00 W"
+          }
+        },
+        "model_files": {
+          "config.json": {
+            "expected_sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+            "actual_sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+            "bytes": 1967,
+            "matches": true
+          },
+          "model.safetensors": {
+            "expected_sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+            "actual_sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+            "bytes": 966995080,
+            "matches": true
+          },
+          "preprocessor_config.json": {
+            "expected_sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+            "actual_sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+            "bytes": 184990,
+            "matches": true
+          }
+        },
+        "validation_features": {
+          "rows": 614,
+          "label_counts": {
+            "0": 63,
+            "1": 71,
+            "2": 61,
+            "3": 60,
+            "4": 62,
+            "5": 58,
+            "6": 56,
+            "7": 64,
+            "8": 55,
+            "9": 64
+          },
+          "shape": [
+            614,
+            768
+          ],
+          "dtype": "torch.float32",
+          "feature_batch": 16,
+          "feature_sha256": "b7545adcefb46b1cad8164f2f60c1a336691cb92939f3d2a2bdea10f78bc1679",
+          "probe_shape": [
+            1,
+            768
+          ],
+          "probe_sha256": "ce9e712d69c5320ce90fcdc3443c1ef41f574a74c7716576667cf967da60488d",
+          "training_wave_reference_validation_feature_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+          "primary_matches_training_wave_reference_validation_feature_sha256": false,
+          "compare_batch": {
+            "batch": 8,
+            "shape": [
+              614,
+              768
+            ],
+            "dtype": "torch.float32",
+            "feature_sha256": "8aa1c1be820e800a62bf78f061811d34ec81dccec56e6fbfa3051d43de0c1c4d",
+            "probe_sha256": "793faeadbdaa9db296cdd61442f1e02bd9eaddfaa7934b40b02e1c537adbac84",
+            "matches_training_wave_reference_validation_feature_sha256": false,
+            "identical_to_primary_features": false
+          },
+          "validation_parquet_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+          "feature_extraction_seconds": 9.41039307974279
+        },
+        "stage_seconds": {
+          "checkpoint_load_seconds": 0.021877719089388847,
+          "feature_extraction_seconds": 22.01200805976987,
+          "heads_to_device_seconds": 0.0063824281096458435,
+          "accuracy_recompute_seconds": 0.26059354841709137,
+          "latency_post_training_mode_seconds": 0.7467423621565104,
+          "latency_eval_mode_seconds": 0.42972330562770367,
+          "total_seconds": 25.87032493762672
+        },
+        "node_result_relative_path": "gpuhub-a/node_result.json"
+      },
+      "gpuhub-b": {
+        "environment": {
+          "python": "3.12.3",
+          "platform_system": "Linux",
+          "platform_release": "5.15.0-186-generic",
+          "torch": "2.7.1+cu126",
+          "torch_cuda_build": "12.6",
+          "cuda_available": true,
+          "cuda_device_count": 1,
+          "transformers": "4.48.3",
+          "pyarrow": "27.0.0",
+          "numpy": "2.6.0",
+          "cpu_count": 32,
+          "torch_num_threads": 8,
+          "torch_num_interop_threads": 32,
+          "env": {
+            "CUDA_VISIBLE_DEVICES": "0",
+            "OMP_NUM_THREADS": "8",
+            "MKL_NUM_THREADS": "8",
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1"
+          },
+          "cuda_device_name": "NVIDIA GeForce RTX 4090 D",
+          "cuda_device_capability": "8.9",
+          "cuda_device_total_memory_bytes": 25252724736,
+          "cuda_device_total_memory_gib": 23.518,
+          "cuda_device_multi_processor_count": 114
+        },
+        "gpu_telemetry": {
+          "before_feature_extraction": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.91.07",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "0 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "47",
+            "clock_sm_current": "2625 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "391.77 W",
+            "power_limit": "425.00 W"
+          },
+          "before_primary_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.91.07",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "0 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "47",
+            "clock_sm_current": "2625 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "391.77 W",
+            "power_limit": "425.00 W"
+          },
+          "after_primary_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.91.07",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "12 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "46",
+            "clock_sm_current": "2625 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "391.77 W",
+            "power_limit": "425.00 W"
+          },
+          "after_secondary_eval_latency": {
+            "query_ok": true,
+            "name": "NVIDIA GeForce RTX 4090 D",
+            "driver_version": "595.91.07",
+            "memory_total": "24564 MiB",
+            "memory_used": "470 MiB",
+            "utilization_gpu": "6 %",
+            "utilization_memory": "0 %",
+            "pstate": "P2",
+            "temperature_gpu": "46",
+            "clock_sm_current": "2520 MHz",
+            "clock_memory_current": "10251 MHz",
+            "clock_sm_max": "3105 MHz",
+            "clock_memory_max": "10501 MHz",
+            "power_draw": "391.77 W",
+            "power_limit": "425.00 W"
+          }
+        },
+        "model_files": {
+          "config.json": {
+            "expected_sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+            "actual_sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4",
+            "bytes": 1967,
+            "matches": true
+          },
+          "model.safetensors": {
+            "expected_sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+            "actual_sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
+            "bytes": 966995080,
+            "matches": true
+          },
+          "preprocessor_config.json": {
+            "expected_sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+            "actual_sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+            "bytes": 184990,
+            "matches": true
+          }
+        },
+        "validation_features": {
+          "rows": 614,
+          "label_counts": {
+            "0": 63,
+            "1": 71,
+            "2": 61,
+            "3": 60,
+            "4": 62,
+            "5": 58,
+            "6": 56,
+            "7": 64,
+            "8": 55,
+            "9": 64
+          },
+          "shape": [
+            614,
+            768
+          ],
+          "dtype": "torch.float32",
+          "feature_batch": 16,
+          "feature_sha256": "b7545adcefb46b1cad8164f2f60c1a336691cb92939f3d2a2bdea10f78bc1679",
+          "probe_shape": [
+            1,
+            768
+          ],
+          "probe_sha256": "ce9e712d69c5320ce90fcdc3443c1ef41f574a74c7716576667cf967da60488d",
+          "training_wave_reference_validation_feature_sha256": "a104d19704ebd682d4caaba8ef0a9cbd209c252b3793a8206472f4e7ebf690c5",
+          "primary_matches_training_wave_reference_validation_feature_sha256": false,
+          "compare_batch": {
+            "batch": 8,
+            "shape": [
+              614,
+              768
+            ],
+            "dtype": "torch.float32",
+            "feature_sha256": "8aa1c1be820e800a62bf78f061811d34ec81dccec56e6fbfa3051d43de0c1c4d",
+            "probe_sha256": "793faeadbdaa9db296cdd61442f1e02bd9eaddfaa7934b40b02e1c537adbac84",
+            "matches_training_wave_reference_validation_feature_sha256": false,
+            "identical_to_primary_features": false
+          },
+          "validation_parquet_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+          "feature_extraction_seconds": 9.641336010070518
+        },
+        "stage_seconds": {
+          "checkpoint_load_seconds": 0.04304091795347631,
+          "feature_extraction_seconds": 22.509020255878568,
+          "heads_to_device_seconds": 0.006331962067633867,
+          "accuracy_recompute_seconds": 0.15581949497573078,
+          "latency_post_training_mode_seconds": 0.6194523382000625,
+          "latency_eval_mode_seconds": 0.4293099388014525,
+          "total_seconds": 25.90641786903143
+        },
+        "node_result_relative_path": "gpuhub-b/node_result.json"
+      },
+      "cross_node_comparison": {
+        "same_gpu_name": true,
+        "gpu_name": "NVIDIA GeForce RTX 4090 D",
+        "vram_gib_each": [
+          23.518,
+          23.518
+        ],
+        "driver_versions": {
+          "gpuhub-a": "595.84",
+          "gpuhub-b": "595.91.07"
+        },
+        "torch_versions": {
+          "gpuhub-a": "2.7.1+cu126",
+          "gpuhub-b": "2.7.1+cu126"
+        },
+        "cuda_builds": {
+          "gpuhub-a": "12.6",
+          "gpuhub-b": "12.6"
+        },
+        "transformers_versions": {
+          "gpuhub-a": "4.48.3",
+          "gpuhub-b": "4.48.3"
+        },
+        "eventual_differences_note": "Both nodes are the same GPU model family; small driver/torch/environment differences and dynamic clocks are recorded rather than tuned away."
+      }
+    },
+    "note": "p95 latency is hardware/state-dependent; primary criterion uses same-run GPUHub compact96 baseline; published compact96 .1381125 ms reported separately."
+  },
+  "checkpoints": [
+    {
+      "seed": 345,
+      "variant": "compact64",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed345-dragonrange-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.pt",
+      "bytes": 208713,
+      "sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad",
+      "status": "advisory-candidate"
+    },
+    {
+      "seed": 346,
+      "variant": "compact64",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed346-dragonrange-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.pt",
+      "bytes": 208713,
+      "sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75",
+      "status": "advisory-candidate"
+    },
+    {
+      "seed": 345,
+      "variant": "compact48",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed345-dragonrange-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.pt",
+      "bytes": 158857,
+      "sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
+      "status": "advisory-candidate"
+    },
+    {
+      "seed": 346,
+      "variant": "compact48",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed346-dragonrange-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.pt",
+      "bytes": 158857,
+      "sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a",
+      "status": "advisory-candidate"
+    }
+  ],
+  "scripts_sha256": {
+    "speech_commands_compact64_48_head.py": "0257e860ed664ad46ddc91584cec2f1fb4c5147c330ca1875841f9e3b2f5aebc",
+    "run_speech_commands_compact64_48_wave.py": "39061ebcfbb4ed379b9acbb02ce8c4dd2ec617d82730d017f0b4b5e5c0e39bb8",
+    "speech_commands_latency_remeasure_eval.py": "120f26c0cd9303bf4a6ccd8dbe5c9ee20b3684e89996293e0a328335797db55e",
+    "run_speech_commands_latency_remeasure_eval.py": "1e938e50b32802f9eefdebf5f0dca8ea668be7c4574b2cee44f06a009bf6aa2d"
+  },
+  "source_adapters": [
+    "research/duplex/hyperreactor/speech_commands_compact64_48_head.py",
+    "research/duplex/hyperreactor/speech_commands_latency_remeasure_eval.py"
+  ],
+  "runner": [
+    "research/duplex/hyperreactor/run_speech_commands_compact64_48_wave.py",
+    "research/duplex/hyperreactor/run_speech_commands_latency_remeasure_eval.py"
+  ],
+  "artifact": [
+    "SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102",
+    "SPEECH-COMMANDS-COMPACT64-48-LATENCY-EVAL-WAVE-20270102"
+  ],
+  "provenance": {
+    "raw_audio_parquet_published": false,
+    "private_data_policy": "Raw Speech Commands parquet/WAV data and Whisper-small weights were uploaded only to temporary remote scratch and are not tracked in this repository; public evidence contains hashes, counts, relative paths and derived metrics only. Source keyword labels remain separate from HyperReactor policy labels.",
+    "compact96_reference_source": "artifacts/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.json (SHA verified in latency aggregate)"
+  },
+  "limitations": [
+    "Source Speech Commands keyword labels remain separate from HyperReactor four-way policy labels; ten-keyword specialist is advisory only.",
+    "Training ran on dragonrange RTX4060 fallback during GPUHub SSH outage; cross-hardware dragonrange p95 (.19085/.19075 ms) failed the compact96 published GPUHub reference threshold and remains disclosed; final footprint criterion uses hardware-matched GPUHub remeasurement.",
+    "Head-only p95 after frozen Whisper-small encoder excludes audio capture/resampling, feature extraction, encoder inference, streaming and end-to-end latency; probe is batch=1 single feature row, Dropout-active post-training primary protocol (eval-mode diagnostic only).",
+    "Only two seeds per architecture and two GPUHub nodes; bootstrap CIs descriptive; published compact96 p95 (.1381125 ms) differs from same-run remeasure (.0953846 ms) due GPU state/clock/noise; all seeds/nodes/rounds retained.",
+    "Frozen encoder features; no training of encoder; derived data from public validation shard with speaker-disjoint split; raw parquet not published; source labels unmapped to policy labels."
+  ],
+  "published_runner_sanitization": {
+    "applies_to": "run_speech_commands_latency_remeasure_eval.py",
+    "executed_local_runner_sha256": "345d43ea01d3386e3f182ed53e0b8562d8b2ade0281683d0a9f2c4a62689bebf",
+    "published_runner_sha256": "1e938e50b32802f9eefdebf5f0dca8ea668be7c4574b2cee44f06a009bf6aa2d",
+    "changes": [
+      "removed explicit workspace/user-root literals from privacy-redaction pattern lists (generic /tmp,/home/,/root/ retained; str(ROOT) and Path.home() patterns retained)",
+      "shortened queue store label to local resource-queue QueueStore"
+    ],
+    "note": "No scientific/evaluation logic, queued operations or measured values changed. The embedded latency_remeasure_aggregate copy retains the executed runner SHA in source_authorities; topology/measurements and all evidence remain identical to the original artifact."
+  }
+}
