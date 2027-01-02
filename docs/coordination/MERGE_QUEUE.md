@@ -65,6 +65,6 @@
 
 ## 2027-01-02 QA 治理续记（05:57 UTC）
 
-- 核验基线为 `origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`。当前开放 PR 1 个：**#1194**（`test: align parser replay and guard generation assertions`，head `54ee2436`，base `3c24d9d6`；仅 2 个测试文件：对齐 sealed parser 参数精确 replay 断言、让 copy/reincarnate 守卫测试选择 LLM Trigger；core/trigger-regression/unix-adapter 三项已全成功；非 QA 代码认领，等待维护方按自身审查流程处置）；开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/`。
+- 核验基线为 `origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`。当前开放 PR 2 个：**#1194**（`test: align parser replay and guard generation assertions`，head `54ee2436`，base `3c24d9d6`；仅 2 个测试文件：对齐 sealed parser 参数精确 replay 断言、让 copy/reincarnate 守卫测试选择 LLM Trigger；core/trigger-regression/unix-adapter 三项已全成功；非 QA 代码认领，等待维护方按自身审查流程处置）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/`。
 - 最近合入：#1178 `2f262758`（Resident 时钟续接）、#1179 `d9e0b599`（audit journal 独占 writer 锁）、#1183 `6c03674f`（panel URL/Host 实绑定）三项修复均带先红后绿回归与独立复审 PASS，三项 hosted CI 全绿；#1187 `5363ca1f`（OBSERVABILITY 信任边界文档）及 #1188/#1190/#1192/#1193/#1195/#1196 研究/docs 合并保持。
 - 当前没有待合入 QA 候选；后续若出现代码 PR，需以最新 `origin/main` 重放，并补充定向测试、默认门禁、`git diff --check` 与独立语义复核证据。
