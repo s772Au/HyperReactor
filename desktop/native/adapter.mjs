@@ -183,6 +183,17 @@ function initialState() {
   };
 }
 
+export function isValidByeMessage(message) {
+  return Boolean(
+    message &&
+      typeof message === "object" &&
+      !Array.isArray(message) &&
+      message.type === "bye" &&
+      Number.isSafeInteger(message.id) &&
+      message.id >= 1,
+  );
+}
+
 export function createNativeAdapter({ backend, write, now = defaultNow, options = {} } = {}) {
   if (!backend || typeof backend.call !== "function" || typeof backend.onEvent !== "function") {
     throw new TypeError("a native backend with call() and onEvent() is required");
@@ -1574,7 +1585,7 @@ async function main(argv) {
       adapter.receive(message).catch((error) => {
         process.stderr.write("native desktop adapter request failed: " + String(error && error.message ? error.message : error) + "\n");
       });
-      if (message && message.type === "bye") { sawBye = true; break; }
+      if (isValidByeMessage(message)) { sawBye = true; break; }
     }
     if (!sawBye && !exitScheduled) await adapter.eof();
     await adapter.closed;
