@@ -1,0 +1,119 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-robust-small-hidden128-wave/1",
+  "generated_utc": "2027-01-01",
+  "source": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "license": "CC BY 4.0",
+  "audio_model": "openai/whisper-small",
+  "text_model": "distilbert-base-multilingual-cased",
+  "encoders": "frozen",
+  "trainable": "128-unit query/none fusion head on decoder transcripts",
+  "results": [
+    {
+      "server": "GPUHub-A",
+      "task_id": "hvb-asr-robust-small-v2-gpuhub-a-20270101",
+      "seed": 501,
+      "metrics": {
+        "all_accuracy": 0.95,
+        "all_macro_f1": 0.9499861072520146,
+        "non_overlap_rows": 194,
+        "non_overlap_accuracy": 0.9690721649484536,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "selective_rows": 187,
+        "selective_coverage_over_non_overlap": 0.9639175257731959,
+        "selective_accuracy": 0.9786096256684492,
+        "asr_empty_rows": 0,
+        "mean_transcript_chars": 40.96621621621622,
+        "p95_ms_head_only": 0.140085
+      },
+      "checkpoint_bytes": 803145,
+      "checkpoint_sha256": "f8cbf0e0ef0d1be06172c9a8c705e03cc4d54c460b246ee2cc4ddc73346cda4f"
+    },
+    {
+      "server": "GPUHub-B",
+      "task_id": "hvb-asr-robust-small-v2-gpuhub-b-20270101",
+      "seed": 502,
+      "metrics": {
+        "all_accuracy": 0.95,
+        "all_macro_f1": 0.9499861072520146,
+        "non_overlap_rows": 194,
+        "non_overlap_accuracy": 0.9690721649484536,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "selective_rows": 187,
+        "selective_coverage_over_non_overlap": 0.9639175257731959,
+        "selective_accuracy": 0.9786096256684492,
+        "asr_empty_rows": 0,
+        "mean_transcript_chars": 40.96621621621622,
+        "p95_ms_head_only": 0.166227
+      },
+      "checkpoint_bytes": 803145,
+      "checkpoint_sha256": "a1d58a9beb1fc6c2794e45021c05a8768fe5313f048a59eb4234906dcc4eb228"
+    }
+  ],
+  "mean_metrics": {
+    "all_accuracy": 0.95,
+    "all_macro_f1": 0.9499861072520146,
+    "non_overlap_accuracy": 0.9690721649484536,
+    "selective_coverage_over_non_overlap": 0.9639175257731959,
+    "selective_accuracy": 0.9786096256684492,
+    "p95_ms_head_only": 0.153156
+  },
+  "comparison_to_192_unit_reseed2": {
+    "all_accuracy_baseline": 0.95,
+    "all_macro_f1_baseline": 0.9499895790062513,
+    "non_overlap_accuracy_baseline": 0.9690721649484536,
+    "selective_coverage_over_non_overlap_baseline": 0.9716494845360825,
+    "selective_accuracy_baseline": 0.978779691545649,
+    "p95_ms_head_only_baseline": 0.16818,
+    "checkpoint_bytes_baseline": 1197065,
+    "checkpoint_bytes": 803145,
+    "checkpoint_bytes_delta": -393920,
+    "checkpoint_bytes_delta_pct": -32.90877254289914,
+    "all_accuracy_delta": 0.0,
+    "all_macro_f1_delta": -3.4717542367e-06,
+    "non_overlap_accuracy_delta": 0.0,
+    "selective_accuracy_delta": -0.0001700658771998,
+    "p95_ms_head_only_delta": -0.015024
+  },
+  "trigger_replay": {
+    "statuses": [
+      "defer",
+      "suggestion",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain"
+    ],
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "selection": "advisory-candidate",
+  "checkpoints": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-small-hidden128-gpuhub-a-20270101.pt",
+      "source_artifact": "SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101/hvb-asr-robust-small-v2-gpuhub-a-20270101/result.pt",
+      "bytes": 803145,
+      "sha256": "f8cbf0e0ef0d1be06172c9a8c705e03cc4d54c460b246ee2cc4ddc73346cda4f",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-small-hidden128-gpuhub-b-20270101.pt",
+      "source_artifact": "SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101/hvb-asr-robust-small-v2-gpuhub-b-20270101/result.pt",
+      "bytes": 803145,
+      "sha256": "a1d58a9beb1fc6c2794e45021c05a8768fe5313f048a59eb4234906dcc4eb228",
+      "status": "advisory-candidate"
+    }
+  ],
+  "limitations": [
+    "Bounded SLUE-HVB slice with research dialog-act labels.",
+    "Whisper decoder transcripts are generated offline in batches, not streaming microphone input.",
+    "No source act maps to HyperReactor stop or redirect.",
+    "Cross-channel overlap is forced to abstain and outputs remain advisory.",
+    "Independent full policy-label holdout and production Host latency remain unverified."
+  ]
+}
