@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 174 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 88,154,442 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 176 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 88,401,084 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -156,3 +156,4 @@ The independent seeds-261/262 confidence-gate wave is documented in [evidence/MO
 ## MOT17 target-presence wide reseed3 advisory candidate
 
 The independent seeds-361/362 target-presence wide wave is documented in [evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED3-20270102.md](evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED3-20270102.md) and [evidence/mot17-target-presence-wide-reseed3-20270102.json](evidence/mot17-target-presence-wide-reseed3-20270102.json). Mean focal accuracy is 0.963090, F1 0.944871 and AUROC 0.993796, with head-only p95 0.266479 ms. Relative to reseed2 seeds351/352, quality rises slightly and latency falls. The pair remains an oracle-box, effect-free advisory candidate.
+
