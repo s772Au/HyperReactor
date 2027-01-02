@@ -445,3 +445,7 @@ The independent seeds-301/302 visual residual wave is documented in [evidence/MO
 ## MOT17 optical-flow reseed2 diagnostic
 
 The independent seeds-321/322 optical-flow wave is documented in [evidence/MOT17-OPTICAL-FLOW-RESEED2-20270102.md](evidence/MOT17-OPTICAL-FLOW-RESEED2-20270102.md) and [evidence/mot17-optical-flow-reseed2-20270102.json](evidence/mot17-optical-flow-reseed2-20270102.json). Mean calibrated-flow ADE/FDE/p95 FDE are 3.405669/5.317777/18.061096 px versus constant velocity 1.288644/2.128255/7.566373 px. Both checkpoints are `negative-control` diagnostic artifacts with strict effect-free replay.
+
+## MOT17 velocity-smoothing alpha95t6 reseed
+
+The independent seeds-241/242 alpha95t6 wave is documented in [evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-20270102.md](evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-20270102.md) and [evidence/mot17-velocity-smoothing-alpha95t6-reseed2-20270102.json](evidence/mot17-velocity-smoothing-alpha95t6-reseed2-20270102.json). Mean selected-gate ADE/FDE/p95 FDE are 1.285090/2.166622/8.608007 px versus constant velocity 1.313616/2.216224/8.617182 px. Both 1,383-byte checkpoints are `pareto-advisory-candidate` artifacts with annotation-only, oracle-track and effect-free limitations.

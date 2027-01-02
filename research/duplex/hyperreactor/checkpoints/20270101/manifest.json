@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 170,
-  "total_bytes": 87800322,
+  "count": 172,
+  "total_bytes": 87803088,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1061,6 +1061,20 @@
       "source_artifact": "mot17-velocity-smoothing-alpha95t6-gpuhub-b-20270101/result.pt",
       "bytes": 1383,
       "sha256": "6ead3d2da1705d7c9887eb97ed3e47aa4ede5b1a55dd44f84bdad7e9706eefb7",
+      "status": "pareto-advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-alpha95t6-reseed2-gpuhub-a-20270102.pt",
+      "source_artifact": "MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-WAVE-20270102/mot17-velocity-smoothing-alpha95t6-reseed2-gpuhub-a-20270102/result.pt",
+      "bytes": 1383,
+      "sha256": "6b631dea8a9b12c8af6a0cd18a3e1577921c000fe1e14f4981d633b2744463c9",
+      "status": "pareto-advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-alpha95t6-reseed2-gpuhub-b-20270102.pt",
+      "source_artifact": "MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-WAVE-20270102/mot17-velocity-smoothing-alpha95t6-reseed2-gpuhub-b-20270102/result.pt",
+      "bytes": 1383,
+      "sha256": "30bdd0fe2140c309a57b3903f8db63c39eb9a1cf3680f778e1ddc0b142558f99",
       "status": "pareto-advisory-candidate"
     },
     {

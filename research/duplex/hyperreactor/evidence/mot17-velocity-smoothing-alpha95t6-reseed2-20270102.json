@@ -1,0 +1,101 @@
+{
+  "schema": "hyperreactor.mot17.velocity-smoothing-alpha95t6-reseed2-wave/1",
+  "generated_utc": "2027-01-02",
+  "source": "Lekim89/MOT17 annotation mirror, MOT17-02-FRCNN gt.txt",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "sequence": "MOT17-02-FRCNN",
+  "annotation_only": true,
+  "results": [
+    {
+      "server": "GPUHub-A",
+      "seed": 241,
+      "metrics": {
+        "constant_velocity": {
+          "ade_px": 1.424314832804964,
+          "fde_px": 2.388442309977243,
+          "p95_fde_px": 9.219538846320088
+        },
+        "selected_gate": {
+          "ade_px": 1.3912155194679316,
+          "fde_px": 2.331293090998094,
+          "p95_fde_px": 9.215521156078399
+        },
+        "delta": {
+          "ade_px": -0.03309931333703231,
+          "fde_px": -0.05714921897914893,
+          "p95_fde_px": -0.004017690241688854
+        },
+        "ema_fraction": 0.9955610357583231
+      },
+      "checkpoint_bytes": 1383,
+      "checkpoint_sha256": "6b631dea8a9b12c8af6a0cd18a3e1577921c000fe1e14f4981d633b2744463c9"
+    },
+    {
+      "server": "GPUHub-B",
+      "seed": 242,
+      "metrics": {
+        "constant_velocity": {
+          "ade_px": 1.202917436054222,
+          "fde_px": 2.044005529399012,
+          "p95_fde_px": 8.014824605997196
+        },
+        "selected_gate": {
+          "ade_px": 1.1789638118783121,
+          "fde_px": 2.0019514965786467,
+          "p95_fde_px": 8.000493024486516
+        },
+        "delta": {
+          "ade_px": -0.02395362417590996,
+          "fde_px": -0.042054032820365794,
+          "p95_fde_px": -0.014331581510679925
+        },
+        "ema_fraction": 0.994155464640561
+      },
+      "checkpoint_bytes": 1383,
+      "checkpoint_sha256": "30bdd0fe2140c309a57b3903f8db63c39eb9a1cf3680f778e1ddc0b142558f99"
+    }
+  ],
+  "mean_metrics": {
+    "selected_gate_ade_px": 1.2850896656731219,
+    "selected_gate_fde_px": 2.1666222937883703,
+    "selected_gate_p95_fde_px": 8.608007090282458,
+    "constant_velocity_ade_px": 1.313616134429593,
+    "constant_velocity_fde_px": 2.216223919688127,
+    "constant_velocity_p95_fde_px": 8.617181726158641,
+    "delta_ade_px": -0.028526468756471135,
+    "delta_fde_px": -0.04960162589975736,
+    "delta_p95_fde_px": -0.00917463587618439
+  },
+  "trigger_replay": {
+    "statuses": [
+      "suggestion",
+      "defer",
+      "abstain"
+    ],
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "selection": "advisory-candidate",
+  "checkpoints": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-alpha95t6-reseed2-gpuhub-a-20270102.pt",
+      "source_artifact": "MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-WAVE-20270102/mot17-velocity-smoothing-alpha95t6-reseed2-gpuhub-a-20270102/result.pt",
+      "bytes": 1383,
+      "sha256": "6b631dea8a9b12c8af6a0cd18a3e1577921c000fe1e14f4981d633b2744463c9",
+      "status": "pareto-advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-alpha95t6-reseed2-gpuhub-b-20270102.pt",
+      "source_artifact": "MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-WAVE-20270102/mot17-velocity-smoothing-alpha95t6-reseed2-gpuhub-b-20270102/result.pt",
+      "bytes": 1383,
+      "sha256": "30bdd0fe2140c309a57b3903f8db63c39eb9a1cf3680f778e1ddc0b142558f99",
+      "status": "pareto-advisory-candidate"
+    }
+  ],
+  "limitations": [
+    "Single MOT17 sequence and track-ID split.",
+    "Selected gate uses oracle track centers and does not measure detector association, calibration or physical capture.",
+    "Raw frames remain private."
+  ]
+}
