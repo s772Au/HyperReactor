@@ -12,7 +12,7 @@ use super::{
     shape::{HistoryShape, Item, Role},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// One operation of an edit call, in `history.rs` terms.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -767,6 +767,59 @@ fn edit_segments(
 /// behind; a segment that cannot be cut is kept and the walk goes on with the
 /// next one. `deletable` does not apply here: this is the host clearing a
 /// stretch of context, and it is marked host only.
+fn truncation_group_end(
+    units: &[Unit],
+    start: usize,
+    end: usize,
+    recent: usize,
+    protect_images: bool,
+    groups: &HashMap<&str, Vec<usize>>,
+) -> Option<usize> {
+    let eligible = |span: &[Unit]| {
+        span.iter().all(|unit| {
+            unit.cuttable()
+                && unit.spares_images(protect_images)
+                && (!unit.is_tool() || unit.call_id.is_some())
+        })
+    };
+    if end > recent || !eligible(&units[start..end]) {
+        return None;
+    }
+    let mut group_end = end;
+    loop {
+        let mut extend = group_end;
+        for unit in &units[start..group_end] {
+            if !unit.is_tool() {
+                continue;
+            }
+            let id = unit.call_id.as_deref()?;
+            let members = groups.get(id)?;
+            for &member in members {
+                if member < start {
+                    return None;
+                }
+                if member >= group_end {
+                    let mut member_end = member + 1;
+                    while member_end < units.len()
+                        && units[member_end].segment == units[member].segment
+                    {
+                        member_end += 1;
+                    }
+                    extend = extend.max(member_end);
+                }
+            }
+        }
+        if extend == group_end {
+            return (group_end <= recent && eligible(&units[start..group_end]))
+                .then_some(group_end);
+        }
+        if extend > recent {
+            return None;
+        }
+        group_end = extend;
+    }
+}
+
 fn truncate(
     moves: &mut Moves,
     units: &mut Vec<Unit>,
@@ -777,7 +830,6 @@ fn truncate(
     let keep_recent_items = moves.policy.keep_recent_items;
     let groups = pair_groups(units);
     let recent = units.len().saturating_sub(keep_recent_items);
-    let mut cut_segments: HashSet<usize> = HashSet::new();
     let mut changes = Vec::new();
     let mut freed = 0u64;
     let mut start = 0;
@@ -790,38 +842,23 @@ fn truncate(
         while end < units.len() && units[end].segment == segment {
             end += 1;
         }
-        let cuttable = end <= recent
-            && units[start..end].iter().all(|unit| {
-                unit.cuttable()
-                    && unit.spares_images(protect_images)
-                    && (!unit.is_tool()
-                        || unit
-                            .call_id
-                            .as_deref()
-                            .and_then(|id| groups.get(id))
-                            .is_some_and(|members| {
-                                // A partner is either in this segment or in a
-                                // segment that was already cut.
-                                members.iter().all(|&m| {
-                                    (m >= start && m < end)
-                                        || cut_segments.contains(&units[m].segment)
-                                })
-                            }))
-            });
-        if cuttable {
+        if let Some(group_end) =
+            truncation_group_end(units, start, end, recent, protect_images, &groups)
+        {
             freed = freed.saturating_add(
-                units[start..end]
+                units[start..group_end]
                     .iter()
                     .fold(0u64, |acc, unit| acc.saturating_add(unit.tokens)),
             );
             changes.push(Change {
                 start,
-                len: end - start,
+                len: group_end - start,
                 action: Action::Delete,
             });
-            cut_segments.insert(segment);
+            start = group_end;
+        } else {
+            start = end;
         }
-        start = end;
     }
     if freed > 0 {
         moves.commit(StepKind::Truncate, true, units, changes, total);

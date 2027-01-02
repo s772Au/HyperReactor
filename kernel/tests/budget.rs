@@ -1973,6 +1973,69 @@ fn truncation_respects_keep_recent_items() {
 }
 
 #[test]
+fn truncate_removes_adjacent_segments_holding_a_cross_segment_tool_pair() {
+    let request = RequestShape {
+        path: vec![
+            Segment::new(1, vec![Item::text(Role::ToolCall, "c").call("c1")]),
+            Segment::new(2, vec![Item::text(Role::ToolResult, "ok").call("c1")]),
+        ],
+        max_output: Some(0),
+        ..RequestShape::default()
+    };
+    let report = estimate(&request, &deepseek_with(4));
+    let policy = CompactionPolicy {
+        drop_images: false,
+        delete_items: false,
+        edit_segments: false,
+        truncate: true,
+        keep_recent_items: 0,
+        ..CompactionPolicy::default()
+    };
+    let plan = plan_compaction(&report, &request.history(), &policy);
+    assert_eq!(
+        plan.steps.len(),
+        1,
+        "both old segments are one contiguous cut"
+    );
+    assert_eq!(plan.steps[0].kind, StepKind::Truncate);
+    assert_eq!(plan.steps[0].ops, vec![Op::Delete(2)]);
+    assert!(plan.fits());
+    assert_eq!(plan.after_tokens, 4);
+    assert!(plan.notes.is_empty());
+}
+
+#[test]
+fn truncate_keeps_a_cross_segment_pair_when_its_partner_segment_is_pinned() {
+    let request = RequestShape {
+        path: vec![
+            Segment::new(1, vec![Item::text(Role::ToolCall, "c").call("c1")]),
+            Segment::new(
+                2,
+                vec![Item::text(Role::ToolResult, "ok").call("c1").pinned(true)],
+            ),
+            Segment::new(3, vec![Item::text(Role::User, ascii(100))]),
+        ],
+        max_output: Some(0),
+        ..RequestShape::default()
+    };
+    let report = estimate(&request, &deepseek_with(18));
+    let policy = CompactionPolicy {
+        drop_images: false,
+        delete_items: false,
+        edit_segments: false,
+        truncate: true,
+        keep_recent_items: 0,
+        ..CompactionPolicy::default()
+    };
+    let plan = plan_compaction(&report, &request.history(), &policy);
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].kind, StepKind::Truncate);
+    assert_eq!(plan.steps[0].ops, vec![Op::Keep(2), Op::Delete(1)]);
+    assert!(plan.fits());
+    assert_eq!(plan.after_tokens, 18);
+}
+
+#[test]
 fn an_anchor_on_an_empty_path_is_reported_as_ignored() {
     let request = RequestShape {
         anchor: Some(0),
