@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 156 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 84,205,168 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 158 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 84,451,810 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -124,3 +124,6 @@ The Whisper-small robust-small reseed is documented in `../evidence/HVB-ASR-ROBU
 
 The Whisper-small hidden-128 robust-small wave is documented in `../evidence/HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101.md` and is an advisory quality/latency/footprint candidate. It keeps mean accuracy at 0.950000, lowers mean head p95 to 0.153156 ms and stores 803,145-byte checkpoints.
 
+
+
+The MOT17 target-presence wide reseed (seeds351/352) is documented in `../evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED2-20270102.md`. It is an accuracy-oriented advisory candidate with mean accuracy 0.960876, F1 0.940722 and AUROC 0.992110, with mean head p95 0.279043 ms. It remains oracle-box crop evidence and effect-free.

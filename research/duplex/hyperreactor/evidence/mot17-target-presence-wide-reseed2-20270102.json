@@ -1,0 +1,122 @@
+{
+  "schema": "hyperreactor.mot17.target-presence-wide-reseed2-wave/1",
+  "generated_utc": "2027-01-02",
+  "source": "Lekim89/MOT17 image frames and ground-truth annotations, MOT17-02-FRCNN",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "license_metadata": "other; follow original MOTChallenge terms and citation requirements",
+  "sequence": "MOT17-02-FRCNN",
+  "oracle_box_condition": true,
+  "train_rows": 29097,
+  "dev_rows": 26646,
+  "trainable": "wider grayscale crop CNN with 32-unit head; variant selection is per-seed",
+  "results": [
+    {
+      "server": "GPUHub-A",
+      "task_id": "mot17-target-presence-wide-gpuhub-a-20270101",
+      "seed": 351,
+      "selected_variant": "baseline",
+      "selected_threshold": 0.4,
+      "metrics": {
+        "accuracy": 0.9622832695338888,
+        "precision": 0.9525450993910146,
+        "recall": 0.9333483449673496,
+        "f1": 0.942849019050327,
+        "auroc": 0.9933117314195917,
+        "visible_recall": 0.9430531732418524,
+        "partial_recall": 0.9269202087994034,
+        "low_visibility_recall": 0.9299847792998478,
+        "p50_ms_head_only": 0.239381,
+        "p95_ms_head_only": 0.252028,
+        "p99_ms_head_only": 0.263964
+      },
+      "checkpoint_bytes": 123321,
+      "checkpoint_sha256": "a69d86bcd67aaeb30fc36840791ef237ccd8bfff9ad432dfebf2153c5d05b927"
+    },
+    {
+      "server": "GPUHub-B",
+      "task_id": "mot17-target-presence-wide-gpuhub-b-20270101",
+      "seed": 352,
+      "selected_variant": "focal",
+      "selected_threshold": 0.5,
+      "metrics": {
+        "accuracy": 0.9594685881558208,
+        "precision": 0.9480817826786124,
+        "recall": 0.9292952037829317,
+        "f1": 0.9385944962474414,
+        "auroc": 0.99090836365871,
+        "visible_recall": 0.94442538593482,
+        "partial_recall": 0.9120059656972409,
+        "low_visibility_recall": 0.9299847792998478,
+        "p50_ms_head_only": 0.299182,
+        "p95_ms_head_only": 0.306057,
+        "p99_ms_head_only": 0.311481
+      },
+      "checkpoint_bytes": 123321,
+      "checkpoint_sha256": "47c9e56f161b891184bd8f1ae7ee06246601b0402392b522f71e8db18db0e0bb"
+    }
+  ],
+  "mean_metrics": {
+    "accuracy": 0.9608759288448548,
+    "precision": 0.9503139404238135,
+    "recall": 0.9313217743251407,
+    "f1": 0.9407217576488842,
+    "auroc": 0.9921100475391509,
+    "visible_recall": 0.9437397105883361,
+    "partial_recall": 0.9194639446190468,
+    "low_visibility_recall": 0.9299847792998478,
+    "p50_ms_head_only": 0.2692815,
+    "p95_ms_head_only": 0.2790425,
+    "p99_ms_head_only": 0.2877225
+  },
+  "comparison_to_wide_seeds331_332": {
+    "accuracy_baseline": 0.9570104330856414,
+    "precision_baseline": 0.9406110680256905,
+    "recall_baseline": 0.9297455528034226,
+    "f1_baseline": 0.9351461970118784,
+    "auroc_baseline": 0.9907494935601662,
+    "p95_ms_head_only_baseline": 0.2642715,
+    "accuracy_delta": 0.0038654957592134,
+    "precision_delta": 0.009702872398123,
+    "recall_delta": 0.0015762215217181,
+    "f1_delta": 0.0055755606370058,
+    "auroc_delta": 0.0013605539789847,
+    "p95_ms_head_only_delta": 0.014771
+  },
+  "trigger_replay": {
+    "statuses": [
+      "suggestion",
+      "defer",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain"
+    ],
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "selection": "advisory-candidate",
+  "checkpoints": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-wide-reseed2-gpuhub-a-20270102.pt",
+      "source_artifact": "MOT17-TARGET-PRESENCE-WIDE-RESEED2-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result.pt",
+      "bytes": 123321,
+      "sha256": "a69d86bcd67aaeb30fc36840791ef237ccd8bfff9ad432dfebf2153c5d05b927",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-wide-reseed2-gpuhub-b-20270102.pt",
+      "source_artifact": "MOT17-TARGET-PRESENCE-WIDE-RESEED2-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result.pt",
+      "bytes": 123321,
+      "sha256": "47c9e56f161b891184bd8f1ae7ee06246601b0402392b522f71e8db18db0e0bb",
+      "status": "advisory-candidate"
+    }
+  ],
+  "limitations": [
+    "This is an oracle-box crop target-presence head, not a full-frame detector or box regressor.",
+    "Track-ID split and ground-truth crops condition the positive examples, so detector proposal and association errors are not measured.",
+    "Raw frames and crops remain private.",
+    "The reseed improves quality but raises mean head p95 by 0.014771 ms versus wide seeds331/332.",
+    "The head is advisory-only and invokes no device effect."
+  ]
+}

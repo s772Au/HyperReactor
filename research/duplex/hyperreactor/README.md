@@ -428,3 +428,8 @@ The seeds-401/402 robust-small wave is documented in [evidence/HVB-ASR-ROBUST-SM
 ## SLUE-HVB Whisper-small robust-small hidden-128 wave
 
 The independent seeds-501/502 hidden-128 robust-small wave is documented in [evidence/HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101.md](evidence/HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101.md) and [evidence/hvb-asr-robust-small-hidden128-wave-20270101.json](evidence/hvb-asr-robust-small-hidden128-wave-20270101.json). Relative to the 192-unit reseed2 head, it keeps mean all-row and non-overlap accuracy at 0.950000 and 0.969072, lowers mean head p95 from 0.168180 to 0.153156 ms and shrinks each checkpoint from 1,197,065 to 803,145 bytes. Selective accuracy changes from 0.978780 to 0.978610. Both checkpoints remain advisory-candidate artifacts with query/none outputs, overlap abstention and `execution_authorized=false` / `effect_invoked=false`.
+
+
+## MOT17 target-presence wide reseed
+
+The independent seeds-351/352 target-presence wide reseed is documented in [evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED2-20270102.md](evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED2-20270102.md) and [evidence/mot17-target-presence-wide-reseed2-20270102.json](evidence/mot17-target-presence-wide-reseed2-20270102.json). Mean accuracy is 0.960876, F1 is 0.940722 and AUROC is 0.992110, improving the prior wide seeds331/332 by 0.003865, 0.005576 and 0.001361 respectively. Mean head p95 rises by 0.014771 ms to 0.279043 ms. The pair is an advisory-candidate accuracy/latency comparison under the oracle-box crop condition. Trigger replay remains effect-free.
