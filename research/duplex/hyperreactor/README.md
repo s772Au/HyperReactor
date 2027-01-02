@@ -210,7 +210,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 156 non-empty Torch checkpoints under 5 MB each, totaling 84,205,168 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 182 non-empty Torch checkpoints under 5 MB each, totaling 90,365,118 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons, velocity-smoothing gates and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -469,3 +469,7 @@ The independent seeds-371/372 wave is documented in [evidence/MOT17-TARGET-PRESE
 ## MOT17 geometry-motion reseed3 diagnostic
 
 The independent seeds-381/382 geometry-motion wave is documented in [evidence/MOT17-GEOMETRY-MOTION-RESEED3-20270102.md](evidence/MOT17-GEOMETRY-MOTION-RESEED3-20270102.md) and [evidence/mot17-geometry-motion-reseed3-20270102.json](evidence/mot17-geometry-motion-reseed3-20270102.json). Mean ADE/FDE/p95 FDE are 38.078167/39.089746/116.442818 px versus constant velocity 1.498015/2.506389/9.302923 px. Both 55,551-byte checkpoints are `diagnostic-negative-control` artifacts because quality regresses sharply despite sub-millisecond head latency. Oracle-box and effect-free limitations remain explicit.
+
+## SLUE-HVB Whisper-small robust-small hidden-128 temperature-calibration negative control
+
+The independent seeds-601/602 temperature-calibrated retry is documented in [evidence/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-EVIDENCE-20270102.md](evidence/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-EVIDENCE-20270102.md) and [evidence/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-EVIDENCE-20270102.json](evidence/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-EVIDENCE-20270102.json). A train-only scalar temperature of 0.5 lowers mean all-row accuracy from 0.950000 to 0.937500 and macro-F1 from 0.949986 to 0.937469 versus the hidden-128 candidate, while increasing selective coverage from 0.963918 to 0.979381 and lowering head p95 from 0.153156 to 0.093165 ms. Both 803,145-byte checkpoints are retained as `negative-control` diagnostics. Query/none outputs, overlap abstention, partial defer and effect-free execution remain explicit.

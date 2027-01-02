@@ -1,0 +1,83 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-robust-small-hidden128-tempcal-retry2-evidence/1",
+  "dataset": "ASAPP SLUE-HVB bounded decoder-transcript slice",
+  "results": [
+    {
+      "seed": 601,
+      "task_id": "hvb-asr-robust-small-v2-gpuhub-a-20270101",
+      "metrics": {
+        "all_accuracy": 0.9375,
+        "all_macro_f1": 0.9374902328488826,
+        "non_overlap_accuracy": 0.9587628865979382,
+        "selective_accuracy": 0.9788359788359788,
+        "selective_coverage_over_non_overlap": 0.9742268041237113,
+        "p95_ms_head_only": 0.095241,
+        "threshold": 0.7,
+        "temperature": 0.5,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0
+      },
+      "checkpoint_bytes": 803145,
+      "checkpoint_sha256": "caf5d87e179b2f1e39e9f104609dd626f575259f87134da676b73b4db0379eb5"
+    },
+    {
+      "seed": 602,
+      "task_id": "hvb-asr-robust-small-v2-gpuhub-b-20270101",
+      "metrics": {
+        "all_accuracy": 0.9375,
+        "all_macro_f1": 0.9374467863286476,
+        "non_overlap_accuracy": 0.9639175257731959,
+        "selective_accuracy": 0.9790575916230366,
+        "selective_coverage_over_non_overlap": 0.9845360824742269,
+        "p95_ms_head_only": 0.091088,
+        "threshold": 0.7,
+        "temperature": 0.5,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0
+      },
+      "checkpoint_bytes": 803145,
+      "checkpoint_sha256": "7911915363930419782adce121e975882dd7aab96b77d50e80e8846508f38f6c"
+    }
+  ],
+  "trigger_replay": {
+    "statuses": [
+      "defer",
+      "suggestion",
+      "abstain"
+    ],
+    "receipt_order_strict": true,
+    "model_revision": "slue-hvb-hidden128-tempcal-retry2",
+    "input_revision": "r2",
+    "captured_at_us": 1798851951256540,
+    "valid_until_us": 1798851951306540,
+    "partial_defer_count": 480,
+    "overlap_abstain_count": 92,
+    "stale_abstain_count": 2,
+    "refusal_count": 94,
+    "queue_latency_ms": null,
+    "host_ack_latency_ms": null,
+    "latency_status": "unmeasured in offline GPUHub replay",
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "comparison": {
+    "baseline": "SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101",
+    "baseline_mean_accuracy": 0.95,
+    "baseline_mean_macro_f1": 0.9499861072520146,
+    "baseline_mean_selective_accuracy": 0.9786096256684492,
+    "baseline_mean_coverage": 0.9639175257731959,
+    "baseline_mean_p95_ms": 0.153156,
+    "retry_mean_accuracy": 0.9375,
+    "retry_mean_macro_f1": 0.9374685095887652,
+    "retry_mean_selective_accuracy": 0.9789467852295077,
+    "retry_mean_coverage": 0.9793814432989691,
+    "retry_mean_p95_ms": 0.09316450000000001
+  },
+  "selection": "negative-control-diagnostic",
+  "limitations": [
+    "Temperature is selected on train logits only and evaluated on untouched validation rows.",
+    "Overlap rows are forced to abstain.",
+    "Queue and host acknowledgement latency are unmeasured because replay is offline.",
+    "Outputs remain query/none only and never authorize effects."
+  ]
+}
