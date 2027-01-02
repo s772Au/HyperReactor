@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 208 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 109,968,064 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 210 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 111,574,354 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -243,3 +243,8 @@ The detector-proposal calibration wave is documented in [../evidence/MOT17-PROPO
 ## SLUE-HVB calibrated-head ensemble evaluation (no new checkpoint)
 
 The evaluation-only ensemble wave is documented in [../evidence/HVB-ASR-CALIBRATED-ENSEMBLE-20270102.md](../evidence/HVB-ASR-CALIBRATED-ENSEMBLE-20270102.md). Fourteen existing 192-unit heads (two advisory-candidate, twelve diagnostic-negative-control) were compared as singles and predeclared ensembles under eval mode with corrupt seeds 701/702; the predeclared top6 three-family mean with average probabilities reaches clean accuracy/F1 0.958333/0.958330 and corrupt accuracy 0.925000/0.933333 at 7,182,774 bytes (~0.445 ms mean head-only p95) versus best single clean 0.954167. Historical published single-head metrics omitted head.eval(), so observed values differ by at most 2/240 rows (tolerance recorded). No new checkpoint or manifest entry is added; the bundle stays 208 checkpoints / 109,968,064 bytes and all outputs remain advisory and effect-free.
+
+## SLUE-HVB compact hidden-128 consistency diagnostic
+
+The seeds231/232 compact consistency wave is documented in [../evidence/SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-COMPACT-SEEDS231-20270102.md](../evidence/SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-COMPACT-SEEDS231-20270102.md). Mean clean accuracy/F1 are 0.941667/0.941653 and corrupt accuracy/F1 0.910417/0.910365; mean head p95 0.181170 ms. Both 803,145-byte checkpoints are diagnostic-negative-control artifacts because clean/corrupt quality and selective accuracy regress versus the 192-unit consistency wave and the prior hidden-128 robust wave, despite the 32.9% byte reduction; eval-mode, query/none-only, overlap-abstaining and effect-free.
+
