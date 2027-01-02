@@ -850,3 +850,211 @@ fn privacy_marker_and_compound_allowed_enforce_documented_boundaries() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn show_projection_rejects_ordinary_edit_stale_class_and_raised_clearance() {
+    use hyperreactor_kernel::history::Op;
+
+    let dir = unique("privacy-proof");
+    let path = dir.join("archive.sqlite");
+    let path_text = path.to_string_lossy().into_owned();
+    let source_canary = "RAW-PROOF-CANARY-6401";
+    let edit_canary = "EDIT-PROOF-CANARY-6402";
+    let projection_canary = "PROJECTION-PROOF-CANARY-6403";
+    let marker = "[PROOF-MARKER-6404]";
+    let (raw_source, ordinary_edit, projection) = {
+        let mut db = Archive::open(&path).unwrap();
+        let host = Principal::host();
+        let raw_source = db
+            .save(&point(vec![
+                json!({"role": "user", "content": source_canary}),
+            ]))
+            .unwrap();
+        let ordinary_edit = db
+            .edit(raw_source, &[Op::Edit(1, edit_canary.to_owned())])
+            .unwrap();
+        let projection_source = db
+            .save(&point(vec![
+                json!({"role": "user", "content": projection_canary}),
+            ]))
+            .unwrap();
+        db.grant(
+            &host,
+            "low",
+            Verb::Read,
+            Scope::Node,
+            projection_source,
+            None,
+        )
+        .unwrap();
+        db.label_item(
+            &host,
+            projection_source,
+            0,
+            ContentClass::SECURITY,
+            ContentClass::NONE,
+        )
+        .unwrap();
+        let projection = db
+            .project_visible(&host, projection_source, ContentClass::NONE, marker)
+            .unwrap();
+        (raw_source, ordinary_edit, projection)
+    };
+    let edited = Archive::open(&path)
+        .unwrap()
+        .node(ordinary_edit)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            edited.parent,
+            edited.edited_from,
+            edited.clearance,
+            edited.content_classes
+        ),
+        (None, Some(raw_source), 0, ContentClass::NONE),
+        "an ordinary edit has the same root metadata shape as a projection"
+    );
+    let audits = Archive::open(&path).unwrap().content_label_audit().unwrap();
+    assert!(
+        !audits.iter().any(|a| a.node == ordinary_edit),
+        "an ordinary edit records edit_index evidence, never a projection audit row"
+    );
+
+    let digest = Archive::open(&path).unwrap().digest().unwrap();
+    let edit_id = ordinary_edit.to_string();
+    let forbidden_edit = [source_canary, edit_canary, marker, path_text.as_str()];
+    for allowed in ["none", "security,privacy,health"] {
+        let out = run(&args(&[
+            "show-projection",
+            &path_text,
+            &edit_id,
+            "--allowed",
+            allowed,
+        ]));
+        let err = fail(&out, "not_projection");
+        assert_eq!(err["operation"], json!("show-projection"));
+        let visible = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for forbidden in forbidden_edit {
+            assert!(
+                !visible.contains(forbidden),
+                "ordinary-edit refusal must not echo content, marker or path: {visible}"
+            );
+        }
+    }
+    assert_eq!(
+        Archive::open(&path).unwrap().digest().unwrap(),
+        digest,
+        "refused ordinary-edit show leaves the archive unchanged"
+    );
+
+    let projection_id = projection.to_string();
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection_id,
+        "--allowed",
+        "none",
+    ]));
+    let shown = success(&out, "show-projection");
+    assert_eq!(shown["items"], json!([{"role": "user", "content": marker}]));
+
+    // A later label row that changes content_classes makes the durable
+    // projection proof stale; even --allowed covering the new class refuses.
+    {
+        let mut db = Archive::open(&path).unwrap();
+        db.label_content(
+            &Principal::host(),
+            projection,
+            ContentClass::SECURITY,
+            ContentClass::NONE,
+        )
+        .unwrap();
+    }
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection_id,
+        "--allowed",
+        "security",
+    ]));
+    let err = fail(&out, "not_projection");
+    assert_eq!(err["operation"], json!("show-projection"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for forbidden in [projection_canary, marker, path_text.as_str()] {
+        assert!(
+            !stderr.contains(forbidden),
+            "stale-proof refusal must not echo content, marker or path: {stderr}"
+        );
+    }
+    {
+        let mut db = Archive::open(&path).unwrap();
+        db.label_content(
+            &Principal::host(),
+            projection,
+            ContentClass::NONE,
+            ContentClass::SECURITY,
+        )
+        .unwrap();
+    }
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection_id,
+        "--allowed",
+        "none",
+    ]));
+    let restored = success(&out, "show-projection");
+    assert_eq!(
+        restored["items"],
+        json!([{"role": "user", "content": marker}])
+    );
+
+    // Root metadata also requires clearance 0: raising it hides the node even
+    // though its metadata and durable projection proof still match otherwise.
+    Archive::open(&path)
+        .unwrap()
+        .label(projection, None, Some(1))
+        .unwrap();
+    let digest_clearance = Archive::open(&path).unwrap().digest().unwrap();
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection_id,
+        "--allowed",
+        "none",
+    ]));
+    let _ = fail(&out, "not_projection");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for forbidden in [projection_canary, marker, path_text.as_str()] {
+        assert!(
+            !stderr.contains(forbidden),
+            "clearance refusal must not echo content, marker or path: {stderr}"
+        );
+    }
+    assert_eq!(
+        Archive::open(&path).unwrap().digest().unwrap(),
+        digest_clearance
+    );
+    {
+        let mut db = Archive::open(&path).unwrap();
+        db.label(projection, None, Some(0)).unwrap();
+    }
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection_id,
+        "--allowed",
+        "none",
+    ]));
+    let cleared = success(&out, "show-projection");
+    assert_eq!(
+        cleared["items"],
+        json!([{"role": "user", "content": marker}])
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
