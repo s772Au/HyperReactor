@@ -969,6 +969,18 @@ fn read_errors_and_timeouts_end_the_stream() {
         }]
     );
 
+    let (events, report) = pump_reader(&mut Failing(Some(io::ErrorKind::Other), true));
+    assert_eq!(
+        events,
+        [TransportEvent::Failed {
+            error: "connection interrupted (Other: fake)".into()
+        }]
+    );
+    assert_eq!(
+        report.end,
+        StreamEnd::Failed("connection interrupted (Other: fake)".into())
+    );
+
     // A retried interrupt does not end the stream: the reader then reports
     // end of file and the pump reports the incomplete stream.
     struct Interrupting(usize);
