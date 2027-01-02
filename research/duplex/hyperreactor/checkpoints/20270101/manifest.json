@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 270,
-  "total_bytes": 135274554,
+  "count": 272,
+  "total_bytes": 135471524,
   "scope": "Non-empty Torch checkpoints below 5 MB from the GPUHub and local resource training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1901,6 +1901,20 @@
       "source_artifact": "model-training-20270101/artifacts/MINDS14-WHISPER-SMALL-HIDDEN96-INT8-WAVE-20270103/seed804/result.pt",
       "bytes": 164991,
       "sha256": "3a09a28ffea17538f8e2d2753aa01e8eaa649284c0d44f5cac0ef5cb82544836",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-lowrank-r48-int8-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/MINDS14-WHISPER-SMALL-LOWRANK48-INT8-WAVE-20270103/seed805/result.pt",
+      "bytes": 98485,
+      "sha256": "2f70bb623e0ae8e6251ddc328d970b29712c42addb7ea1487b7a94f44136d9eb",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-lowrank-r48-int8-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/MINDS14-WHISPER-SMALL-LOWRANK48-INT8-WAVE-20270103/seed806/result.pt",
+      "bytes": 98485,
+      "sha256": "53e9c334586acad643a47c96a0810d3ae1ecb2b1c5fd822b1afe659790aa05e2",
       "status": "advisory-candidate"
     }
   ]
