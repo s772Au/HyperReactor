@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 182 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 90,365,118 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 184 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 90,437,592 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -168,4 +168,10 @@ The independent seeds-371/372 wave is documented in [evidence/MOT17-TARGET-PRESE
 ## MOT17 geometry-motion reseed3 diagnostic
 
 The independent seeds-381/382 geometry-motion wave is documented in [evidence/MOT17-GEOMETRY-MOTION-RESEED3-20270102.md](evidence/MOT17-GEOMETRY-MOTION-RESEED3-20270102.md) and [evidence/mot17-geometry-motion-reseed3-20270102.json](evidence/mot17-geometry-motion-reseed3-20270102.json). Mean ADE/FDE/p95 FDE are 38.078167/39.089746/116.442818 px versus constant velocity 1.498015/2.506389/9.302923 px. Both 55,551-byte checkpoints are `diagnostic-negative-control` artifacts because quality regresses sharply despite sub-millisecond head latency. Oracle-box and effect-free limitations remain explicit.
+
+
+
+## MOT17 target-presence proposal-aware jitter calibration diagnostic
+
+The proposal-aware crop-jitter and temperature-calibration wave is documented in [../evidence/MOT17-TARGET-PRESENCE-JITTER-CALIBRATED-20270102.md](../evidence/MOT17-TARGET-PRESENCE-JITTER-CALIBRATED-20270102.md) and [../evidence/MOT17-TARGET-PRESENCE-JITTER-CALIBRATED-20270102.json](../evidence/MOT17-TARGET-PRESENCE-JITTER-CALIBRATED-20270102.json). Mean original-dev accuracy/F1 are 0.951700/0.929003 and mean three-repeat jittered-dev accuracy/F1 are 0.949617/0.927089. Relative to target-presence reseed3, quality regresses, so both 36,237-byte checkpoints are marked diagnostic-negative-control. The wave remains oracle-box and effect-free.
 
