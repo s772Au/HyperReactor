@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 212 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 113,968,228 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 214 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 116,362,102 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -256,3 +256,8 @@ The evaluation-only transfer wave is documented in [../evidence/MOT17-PROPOSAL-C
 ## SLUE-HVB top6-ensemble distillation to a single head seeds 233/234 diagnostic
 
 The distillation wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-SEEDS233-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-SEEDS233-20270102.md). A single 192-unit student head reaches mean clean accuracy/F1 0.954167/0.954160 and corrupt 0.916667/0.916574, mean head-only p95 0.176589 ms, 1,196,937 bytes each. Seed 233 approaches the top6 teacher (clean 0.954167 vs 0.958333; corrupt 0.920833 vs 0.925000) and exceeds best-clean-tied single consistency_228 corrupt accuracy; seed 234 is a corrupt negative control (0.912500 vs teacher 0.933333). Student p95 measured above same-run single teacher p95; no latency improvement claimed. Both checkpoints are diagnostic, eval-mode, query/none-only, overlap-abstaining and effect-free; controlled remeasurement/more seeds required before promotion.
+
+
+## SLUE-HVB top6-ensemble distillation seeds 235/236 and controlled latency re-measurement (diagnostic)
+
+The seeds235/236 continuation is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-SEEDS235-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-SEEDS235-20270102.md). Seed235 matches teacher top6 clean (.958333) and is 1/240 row below teacher corrupt (.920833 vs .925000); seed236 is clean .954167 and corrupt .920833 (3/240 rows below teacher .933333). Four-seed mean clean .955208 vs teacher .958333, corrupt .918750 vs .929167; post-hoc stability => mixed_diagnostic. Controlled interleaved latency shows students and same-architecture single teachers approx equal within round noise (median-round p95 .0630-.0789 ms vs .0681-.0797 ms), resolving the earlier single-shot p95 artifact; top6 teacher is ~5.3-6x slower. Both 1,196,937-byte checkpoints are diagnostic, eval-mode, query/none-only, overlap-abstaining and effect-free.
