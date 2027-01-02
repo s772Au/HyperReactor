@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 260,
-  "total_bytes": 133873140,
+  "count": 268,
+  "total_bytes": 134944572,
   "scope": "Non-empty Torch checkpoints below 5 MB from the GPUHub and local resource training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1831,6 +1831,62 @@
       "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed350/compact64/result.pt",
       "bytes": 208713,
       "sha256": "aa94ccd1208c535b49d8115947aea56bc5c57516c544d6cfab99f8cf7abce38e",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact16-seed351-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/seed351/compact16/result.pt",
+      "bytes": 59145,
+      "sha256": "6893c0f9ba4059f3fdd0b48245d4345af5cfd0236b49b86742f708f41f7ea66a",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact16-seed352-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/seed352/compact16/result.pt",
+      "bytes": 59145,
+      "sha256": "4e1d6e24adf1a1ebdda49e6f8a4543999404de0449d3944505d435cb1a8a24f8",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact32-seed351-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/seed351/compact32/result.pt",
+      "bytes": 109001,
+      "sha256": "9c2bc319c3c9f62d22a7020eaf0d2c6ec8fa1061eff4b42ef5be45bf1661c2d2",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact32-seed352-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/seed352/compact32/result.pt",
+      "bytes": 109001,
+      "sha256": "20c8321b056722997afd1de225b8631f68f327ffe2b275a0f19d92755ee9c737",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed351-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/seed351/compact48/result.pt",
+      "bytes": 158857,
+      "sha256": "ab6f69a73b33aa08ad04bc67116cc5422ab7625521d58909f01538ef30eff00a",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed352-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/seed352/compact48/result.pt",
+      "bytes": 158857,
+      "sha256": "184606ded963063e1404c4371c267d3487203bbb5068307e50d54c9b8e89a57f",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed351-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/seed351/compact64/result.pt",
+      "bytes": 208713,
+      "sha256": "3bc968a25a61b64c3963a630a876d4323637eec6e0780a3d3fb19c6280b3b011",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed352-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/seed352/compact64/result.pt",
+      "bytes": 208713,
+      "sha256": "4f6e48e38c9f8693c326aac0ca67e36124644ba9a4c256783c0a45a25a14d191",
       "status": "diagnostic"
     }
   ]
