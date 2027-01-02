@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 158,
-  "total_bytes": 84451810,
+  "count": 164,
+  "total_bytes": 86076432,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -644,6 +644,20 @@
       "status": "advisory-candidate"
     },
     {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden128-baseline-gpuhub-a-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/minds14-small-fusion-gpuhub-a-20270101/result.pt",
+      "bytes": 809289,
+      "sha256": "6ff18031ac264c760d592bcec4c7e1ef581f6dd553035006e5935939e638bcee",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden128-baseline-gpuhub-b-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/minds14-small-fusion-gpuhub-b-20270101/result.pt",
+      "bytes": 809289,
+      "sha256": "b05dcb1370ee1d536a94aef5591b221babc612c1fd65a5e7138a4f61c367a596",
+      "status": "diagnostic"
+    },
+    {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden128-retry-gpuhub-a-20270101.pt",
       "source_artifact": "MINDS14-WHISPER-SMALL-HIDDEN128-RETRY-WAVE-20270101/minds14-small-fusion-gpuhub-a-20270101/result.pt",
       "bytes": 809289,
@@ -754,6 +768,20 @@
       "bytes": 1895,
       "sha256": "6eb457fa50c099d2adda779010890ae6e5684382eb8c5223d570db52f7735fa4",
       "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-detector-proposal-motion-gpuhub-a-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/mot17-detector-proposal-motion-gpuhub-a-20270101/result.pt",
+      "bytes": 1639,
+      "sha256": "8998286ff5daa1d7ad2e4ca98c216465ff158bf82d9ce20976b5ae0e2e66f078",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-detector-proposal-motion-gpuhub-b-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/mot17-detector-proposal-motion-gpuhub-b-20270101/result.pt",
+      "bytes": 1639,
+      "sha256": "8998286ff5daa1d7ad2e4ca98c216465ff158bf82d9ce20976b5ae0e2e66f078",
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-detector-proposal-motion-short-gpuhub-a-20270101.pt",
@@ -1020,6 +1048,20 @@
       "bytes": 1383,
       "sha256": "cf5429f3f97b497a8268b2efed7a7c7f0d65fbf589744f52fdad670b998454b3",
       "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-gate-gpuhub-a-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/mot17-velocity-smoothing-gate-gpuhub-a-20270101/result.pt",
+      "bytes": 1383,
+      "sha256": "fd5bbe09d28e85a5d70a41401126c26a21b1b3bba93167446c96bdd2686466d0",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-gate-gpuhub-b-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/mot17-velocity-smoothing-gate-gpuhub-b-20270101/result.pt",
+      "bytes": 1383,
+      "sha256": "4a84c7851e8ab68c9a6a6ec816674d607e6e3dafa5a9b5bd8d6c7b3ddd523676",
+      "status": "advisory-candidate"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-gpuhub-a-20270101.pt",
